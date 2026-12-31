@@ -213,11 +213,7 @@ fun ProfileSettingsScreen(
               }
               Text(
                 text =
-                  when {
-                    config.googleSignedIn -> config.googleEmail
-                    config.googleWebClientId.isNotBlank() -> "已配置 Client ID，点击下方使用 Google 登录"
-                    else -> "使用 Credential Manager 登录（需先配置 Web Client ID）"
-                  },
+                  if (config.googleSignedIn) config.googleEmail else "点击下方立即登录，选择 Google 账号",
                 style = MaterialTheme.typography.bodySmall,
                 color = MedTextSecondary,
                 maxLines = 2,
@@ -232,7 +228,7 @@ fun ProfileSettingsScreen(
                 onClick = {
                   val activity = context.findActivity()
                   if (activity != null) {
-                    settingsViewModel.signInWithGoogle(activity) { showGoogleDialog = true }
+                    settingsViewModel.signInWithGoogle(activity)
                   } else {
                     onShowMessage("当前环境无法发起登录弹窗")
                   }
@@ -275,7 +271,7 @@ fun ProfileSettingsScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               Text(
-                text = "配置 Client ID",
+                text = "高级设置",
                 style = MaterialTheme.typography.labelMedium,
                 color = MedTextSecondary,
                 modifier =
@@ -306,7 +302,7 @@ fun ProfileSettingsScreen(
                       .clickable {
                         val activity = context.findActivity()
                         if (activity != null) {
-                          settingsViewModel.signInWithGoogle(activity) { showGoogleDialog = true }
+                          settingsViewModel.signInWithGoogle(activity)
                         }
                       }
                       .padding(horizontal = 8.dp, vertical = 6.dp)

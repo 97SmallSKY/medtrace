@@ -30,7 +30,7 @@ data class AppConfig(
   val imageBaseUrl: String = "",
   val imageBearerToken: String = "",
   val imageUploadField: String = "file",
-  val googleWebClientId: String = "",
+  val googleWebClientId: String = DEFAULT_GOOGLE_WEB_CLIENT_ID,
   val authExchangeUrl: String = "",
   val googleDisplayName: String = "",
   val googleEmail: String = "",
@@ -60,6 +60,8 @@ data class AppConfig(
       } else webAiTarget.label
 
   companion object {
+    const val DEFAULT_GOOGLE_WEB_CLIENT_ID =
+      "417156948098-qtb4t7pnd7hbejjdqcp37t3dmrrckckg.apps.googleusercontent.com"
     const val DEFAULT_GITHUB_REPO = "97SmallSKY/medtrace"
   }
 }
@@ -125,7 +127,8 @@ class SecureConfigStore(private val context: Context) {
         imageBaseUrl = prefs[Keys.IMAGE_BASE_URL].orEmpty(),
         imageBearerToken = prefs[Keys.IMAGE_TOKEN_ENC]?.let { CryptoManager.decrypt(it) }.orEmpty(),
         imageUploadField = prefs[Keys.IMAGE_UPLOAD_FIELD]?.takeIf { it.isNotBlank() } ?: "file",
-        googleWebClientId = prefs[Keys.GOOGLE_WEB_CLIENT_ID].orEmpty(),
+        googleWebClientId =
+          prefs[Keys.GOOGLE_WEB_CLIENT_ID].orEmpty().ifBlank { AppConfig.DEFAULT_GOOGLE_WEB_CLIENT_ID },
         authExchangeUrl = prefs[Keys.AUTH_EXCHANGE_URL].orEmpty(),
         googleDisplayName = prefs[Keys.GOOGLE_DISPLAY_NAME].orEmpty(),
         googleEmail = prefs[Keys.GOOGLE_EMAIL].orEmpty(),

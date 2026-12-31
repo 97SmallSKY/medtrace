@@ -284,13 +284,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun signInWithGoogle(activity: Activity, onMissingClientId: () -> Unit) {
+  fun signInWithGoogle(activity: Activity) {
     viewModelScope.launch {
       val config = configStore.getCurrentConfig()
-      if (config.googleWebClientId.isBlank()) {
-        onMissingClientId()
-        return@launch
-      }
       _isSigningIn.value = true
       try {
         when (val result = GoogleSignInHelper.signIn(activity, config.googleWebClientId)) {
@@ -316,7 +312,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             )
             _feedbackMessage.value = "欢迎，${profile.displayName}$extraMsg"
           }
-          GoogleSignInResult.MissingClientId -> onMissingClientId()
           GoogleSignInResult.Cancelled -> _feedbackMessage.value = "已取消 Google 登录"
           is GoogleSignInResult.Error -> _feedbackMessage.value = result.message
         }

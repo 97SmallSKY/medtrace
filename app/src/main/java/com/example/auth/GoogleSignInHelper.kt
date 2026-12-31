@@ -22,25 +22,19 @@ data class GoogleAccountProfile(
 
 sealed interface GoogleSignInResult {
   data class Success(val profile: GoogleAccountProfile) : GoogleSignInResult
-  data object MissingClientId : GoogleSignInResult
   data object Cancelled : GoogleSignInResult
   data class Error(val message: String) : GoogleSignInResult
 }
 
 /**
  * 基于 Jetpack Credential Manager 的真实 Google 登录封装。
- * 支持运行时配置的 Web Client ID，避免硬编码凭证。
  */
 object GoogleSignInHelper {
   suspend fun signIn(activity: Activity, webClientId: String): GoogleSignInResult {
-    val cleanClientId = webClientId.trim()
-    if (cleanClientId.isEmpty()) {
-      return GoogleSignInResult.MissingClientId
-    }
     return try {
       val credentialManager = CredentialManager.create(activity)
       val googleOption =
-        GetSignInWithGoogleOption.Builder(serverClientId = cleanClientId).build()
+        GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
       val request = GetCredentialRequest.Builder().addCredentialOption(googleOption).build()
       val response = credentialManager.getCredential(request = request, context = activity)
       val credential = response.credential

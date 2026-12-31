@@ -527,11 +527,11 @@ fun GoogleConfigDialog(
     onDismissRequest = onDismiss,
     containerColor = MedSurface,
     shape = RoundedCornerShape(24.dp),
-    title = { Text("Google 登录配置", style = MaterialTheme.typography.titleMedium) },
+    title = { Text("Google 登录高级设置", style = MaterialTheme.typography.titleMedium) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-          "请填入 Google Cloud OAuth 2.0 Web Client ID，客户端将通过 Android Credential Manager 发起真实登录。",
+          "应用已内置 Google 登录配置。仅在使用自建服务时修改，清空 Web Client ID 并保存可恢复默认值。",
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )

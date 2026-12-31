@@ -1,0 +1,34 @@
+[
+  [
+    "01_today_feed",
+    "今日待办"
+  ],
+  [
+    "02_quick_record",
+    "快捷录入"
+  ],
+  [
+    "03_medication_inventory",
+    "药品库存"
+  ],
+  [
+    "04_medical_timeline",
+    "医疗事件时间线"
+  ],
+  [
+    "05_ocr_visit_detail",
+    "病历识别核对"
+  ],
+  [
+    "06_adherence_report",
+    "服药依从性报告"
+  ],
+  [
+    "07_ai_consultation",
+    "AI 问诊"
+  ],
+  [
+    "08_profile_settings",
+    "我的与系统设置"
+  ]
+]

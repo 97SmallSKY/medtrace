@@ -1,0 +1,44 @@
+{
+  "name": "私人医生",
+  "platform": "Android · Material 3",
+  "viewport": {"widthDp":412,"heightDp":915,"deviceScaleFactor":2,"pngWidth":824,"pngHeight":1830},
+  "units": {"layout":"dp","font":"sp","cssPxPerDp":1},
+  "colors": {
+    "background":"#F4F5F7","surface":"#FFFFFF","primary":"#D9383A","success":"#22C55E",
+    "delay":"#F59E0B","medicalBlue":"#2563EB","onSurface":"#111827","secondaryText":"#6B7280",
+    "outlineVariant":"#EDF0F3","skipped":"#C3CAD4","primaryContainer":"#FFEBEB",
+    "successContainer":"#E8F9F1","onSuccessContainer":"#118755","warningContainer":"#FFF5DF",
+    "onWarningContainer":"#B66A00","blueContainer":"#EAF2FF"
+  },
+  "shape":{"badge":7,"button":14,"tile":15,"card":18,"fab":19,"sheetTop":30,"pill":"50% height"},
+  "typography":{
+    "families":["Roboto","Noto Sans CJK SC","sans-serif"],
+    "browserLatin":"Arial",
+    "display":{"size":42,"weight":700},
+    "pageTitle":{"size":26,"weight":700},
+    "detailTitle":{"size":20,"weight":700},
+    "sectionTitle":{"size":17,"weight":700},
+    "itemTitle":{"size":15,"weight":700},
+    "body":{"size":15,"weight":400,"lineHeight":22},
+    "compactBody":{"size":14,"weight":400},
+    "helper":{"size":13,"weight":400},
+    "label":{"size":12,"weight":500},
+    "chartAxis":{"size":11,"weight":400}
+  },
+  "spacing":{"scale":[4,8,12,16,20,24,32],"pageHorizontal":16,"cardPadding":16,"cardGap":12,"rowGap":10},
+  "components":{
+    "systemBars":{"statusHeight":34,"gestureWidth":132,"gestureHeight":5,"gestureBottom":7,"compose":"WindowInsets.safeDrawing"},
+    "topAppBar":{"height":62,"backIcon":24},
+    "card":{"surface":"surface","radius":18,"shadowCss":"0 2px 5px #19294708, 0 1px 2px #19294704"},
+    "navigationBar":{"routes":["01","04","07","08"],"labels":["今日","时间线","AI问诊","我的"],"heightIncludingInset":92,"indicator":[60,32],"icon":23,"selected":"primary","unselected":"secondaryText"},
+    "button":{"height":50,"radius":14,"fill":"primary","content":"surface","iconGap":7},
+    "bottomActions":{"heightIncludingInset":90,"horizontalPadding":16},
+    "fab":{"size":56,"end":18,"bottom":101,"fill":"primary"},
+    "task":{"height":64,"tileSize":46,"iconSize":30,"checkDiameter":24,"stroke":2,"pending":"primary","done":"success"},
+    "switch":{"width":44,"height":26,"thumb":18,"active":"success"},
+    "choiceCard":{"height":101,"illustrationSize":46,"selectedStroke":1.5},
+    "matrix":{"daysPerBlock":15,"blocks":2,"dotRadius":4.6,"rowPitch":24,"taken":"success","late":"delay","skip":"skipped","missed":{"stroke":"primary","fill":"surface"}},
+    "ai":{"accent":"medicalBlue","bubbleRadius":18,"tailCorner":4},
+    "composeGuidance":"截图采用默认字体比例。实际应用使用可滚动内容、Scaffold 内边距和系统安全区域，交互热区至少 48 dp。"
+  }
+}

@@ -16,14 +16,17 @@ object QuantityFormatter {
 
   fun formatWithUnit(value: Double, unit: String): String = "${format(value)} $unit"
 
-  fun parsePositive(text: String): Double? {
-    val parsed = text.trim().toDoubleOrNull() ?: return null
-    return parsed.takeIf { it > 0.0 }
-  }
+  private val fraction = Regex("""(?:(\d+)\s+)?(\d+)\s*/\s*(\d+)(?:\s*[^\d\s()/]*\s*\(\d+(?:\.\d+)?\))?""")
+
+  fun parsePositive(text: String): Double? = parseNonNegative(text)?.takeIf { it > 0 }
 
   fun parseNonNegative(text: String): Double? {
-    val parsed = text.trim().toDoubleOrNull() ?: return null
-    return parsed.takeIf { it >= 0.0 }
+    val input = text.trim()
+    val number = input.toDoubleOrNull() ?: run {
+      val (whole, numerator, denominator) = fraction.matchEntire(input)?.destructured ?: return null
+      (whole.toDoubleOrNull() ?: 0.0) + numerator.toDouble() / denominator.toDouble()
+    }
+    return number.takeIf { it.isFinite() && it >= 0 }
   }
 }
 
@@ -238,4 +241,48 @@ object AiProviderPresets {
 
   val COMMON_MODELS: List<String> =
     ALL.flatMap { it.models }.distinct()
+}
+
+object FormPresets {
+  val statuses = mapOf(
+    MedStatus.TAKEN to "已服", MedStatus.DELAYED to "推迟", MedStatus.SKIPPED to "跳过", MedStatus.MISSED to "漏服",
+  )
+  val packSizes = listOf("6", "7", "10", "12", "14", "20", "21", "24", "28", "30", "50", "60", "100")
+  val locations = listOf("门诊楼", "检验科", "采血室", "影像科", "超声科", "体检中心")
+  val orderTitles = listOf("调整用药", "继续用药", "定期复查", "饮食建议", "运动建议", "复诊安排")
+  val logNotes = listOf("按时服用", "忘记服药", "外出未带药", "临时加服", "遵医嘱停药", "身体不适")
+  val uploadFields = listOf("file", "image", "photo", "upload", "smfile")
+
+  fun specifications(form: String) = when (form) {
+    MedFormType.GRANULE, MedFormType.PILL -> listOf("1 g/袋", "3 g/袋", "5 g/袋", "10 g/袋")
+    MedFormType.ORAL_LIQUID -> listOf("5 ml/支", "10 ml/支", "20 ml/支", "100 ml/瓶")
+    MedFormType.EYE_DROPS -> listOf("0.4 ml/支", "5 ml/瓶", "10 ml/瓶")
+    MedFormType.PATCH -> listOf("20 mg/贴", "40 mg/贴", "50 mg/贴")
+    MedFormType.INJECTION -> listOf("1 ml/支", "1.5 ml/支", "3 ml/支", "5 ml/支")
+    MedFormType.CAPSULE -> listOf("0.1 g/粒", "0.25 g/粒", "0.3 g/粒", "0.5 g/粒")
+    else -> listOf("2.5 mg", "5 mg", "10 mg", "20 mg", "25 mg", "50 mg", "100 mg", "0.5 g")
+  }
+
+  fun doses(unit: String): List<Pair<String, String>> {
+    val values = when (unit) {
+      "ml" -> listOf("0.5", "1", "2.5", "5", "10", "15", "20")
+      "滴" -> listOf("1", "2", "3", "4", "5")
+      "袋" -> listOf("0.5", "1", "1.5", "2", "3")
+      else -> listOf("1", "1.5", "2", "3", "4")
+    }
+    val fractions = if (unit == "片" || unit == "粒") listOf(
+      "1/4 (0.25)" to "0.25", "1/2 (0.5)" to "0.5", "3/4 (0.75)" to "0.75",
+    ) else emptyList()
+    return fractions + values.map { it to it }
+  }
+
+  fun remaining(pack: Int): List<Pair<String, String>> = listOf(
+    "半盒" to QuantityFormatter.format(pack / 2.0), "1 盒" to pack.toString(),
+    "2 盒" to (pack * 2L).toString(), "3 盒" to (pack * 3L).toString(),
+  ).map { (label, count) -> "$label ($count)" to count } + (listOf("0") + packSizes).map { it to it }
+
+  fun thresholds(daily: Double, keepDays: Boolean = false) = listOf(3, 7).map {
+    val count = QuantityFormatter.format(daily * it)
+    "$it 天用量 ($count)" to if (keepDays) "$it 天用量" else count
+  } + listOf("3", "5", "7", "10", "14", "20").map { it to it }
 }

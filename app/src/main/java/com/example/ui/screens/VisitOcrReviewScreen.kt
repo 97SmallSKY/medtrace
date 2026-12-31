@@ -98,17 +98,16 @@ import com.example.data.remote.AiOcrClient
 import com.example.data.remote.ImageUploadClient
 import com.example.data.remote.MedicalImageProcessor
 import com.example.ui.components.DepartmentPickerField
-import com.example.ui.components.EnumChipRow
+import com.example.ui.components.EditableDropdownField
 import com.example.ui.components.HospitalAutocompleteField
+import com.example.ui.components.asOptions
 import com.example.ui.theme.MedAmber
-import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBg
 import com.example.ui.theme.MedBlue
 import com.example.ui.theme.MedBlueSoft
 import com.example.ui.theme.MedDivider
 import com.example.ui.theme.MedGreen
 import com.example.ui.theme.MedGreenDark
-import com.example.ui.theme.MedGreenSoft
 import com.example.ui.theme.MedRed
 import com.example.ui.theme.MedRedSoft
 import com.example.ui.theme.MedSurface
@@ -663,24 +662,7 @@ fun VisitOcrReviewScreen(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              OutlinedTextField(
-                value = visitDate,
-                onValueChange = { visitDate = it },
-                label = { Text("就诊日期") },
-                placeholder = { Text("yyyy-MM-dd") },
-                singleLine = true,
-                modifier = Modifier.weight(1.2f),
-              )
-              OutlinedTextField(
-                value = visitTime,
-                onValueChange = { visitTime = it },
-                label = { Text("时间") },
-                placeholder = { Text("HH:mm") },
-                singleLine = true,
-                modifier = Modifier.weight(0.8f),
-              )
-            }
+            RecordDateTimeRow("就诊日期", visitDate, { visitDate = it }, visitTime, { visitTime = it })
             HospitalAutocompleteField(
               value = hospital,
               onValueChange = { hospital = it },
@@ -742,34 +724,8 @@ fun VisitOcrReviewScreen(
             }
 
             if (linkCheckup) {
-              OutlinedTextField(
-                value = followUpTitle,
-                onValueChange = { followUpTitle = it },
-                label = { Text("复查项目") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-              )
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                  value = followUpDate,
-                  onValueChange = { followUpDate = it },
-                  label = { Text("复查日期") },
-                  singleLine = true,
-                  modifier = Modifier.weight(1.2f),
-                )
-                OutlinedTextField(
-                  value = followUpTime,
-                  onValueChange = { followUpTime = it },
-                  label = { Text("时间") },
-                  singleLine = true,
-                  modifier = Modifier.weight(0.8f),
-                )
-              }
-              EnumChipRow(
-                options = CheckupEnums.TIME_PRESETS,
-                selected = followUpTime,
-                onSelect = { followUpTime = it },
-              )
+              EditableDropdownField("复查项目", followUpTitle, CheckupEnums.PRESET_ITEMS.asOptions(), { followUpTitle = it })
+              RecordDateTimeRow("复查日期", followUpDate, { followUpDate = it }, followUpTime, { followUpTime = it })
             }
           }
         }
@@ -785,10 +741,12 @@ fun VisitOcrReviewScreen(
       Box(
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
       ) {
+        val visitClock = normalizeTimeText(visitTime)
+        val followUpClock = normalizeTimeText(followUpTime)
         Button(
-          enabled = diagnosis.isNotBlank() && !isRecognizing,
+          enabled = diagnosis.isNotBlank() && !isRecognizing && visitClock != null && (!linkCheckup || followUpClock != null),
           onClick = {
-            val visitTs = DateUtils.epochForIsoAndTime(visitDate.trim().ifBlank { DateUtils.todayIso() }, visitTime.trim().ifBlank { "09:30" })
+            val visitTs = DateUtils.epochForIsoAndTime(visitDate, visitClock!!)
             val visitEntity =
               MedicalVisitEntity(
                 visitTime = visitTs,
@@ -815,7 +773,7 @@ fun VisitOcrReviewScreen(
             val checkupEntity =
               if (linkCheckup && followUpTitle.isNotBlank()) {
                 val safeDate = followUpDate.trim().ifBlank { DateUtils.offsetDaysIso(7) }
-                val safeTime = followUpTime.trim().ifBlank { "08:30" }
+                val safeTime = followUpClock!!
                 CheckupRecordEntity(
                   title = followUpTitle.trim(),
                   hospital = hospital.trim().ifBlank { "市人民医院" },

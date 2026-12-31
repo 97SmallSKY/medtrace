@@ -27,12 +27,12 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,7 +52,6 @@ import com.example.data.local.DrugSpecCodec
 import com.example.data.local.HospitalHistoryEntity
 import com.example.data.local.MedicalDepartments
 import com.example.data.local.MedicationEnums
-import kotlinx.coroutines.launch
 import com.example.ui.theme.MedBlue
 import com.example.ui.theme.MedBlueSoft
 import com.example.ui.theme.MedDivider
@@ -64,6 +63,7 @@ import com.example.ui.theme.MedSurface
 import com.example.ui.theme.MedSurfaceMuted
 import com.example.ui.theme.MedTextPrimary
 import com.example.ui.theme.MedTextSecondary
+import kotlinx.coroutines.launch
 
 private val FRACTION_OPTIONS =
   listOf("1/4" to "0.25", "1/2" to "0.5", "1" to "1", "1.5" to "1.5", "2" to "2")
@@ -151,7 +151,7 @@ fun CompactDropdownField(
       singleLine = true,
       modifier =
         Modifier.fillMaxWidth()
-          .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+          .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
     )
     ExposedDropdownMenu(
       expanded = expanded,
@@ -629,7 +629,7 @@ fun WheelTimePickerDialog(
             )
           }
         }
-        if (!isValid && minExclusiveTime != null) {
+        if (!isValid) {
           Text(
             text = "请选择严格晚于 $minExclusiveTime 的时间",
             style = MaterialTheme.typography.labelSmall,
@@ -758,6 +758,58 @@ private fun WheelNumberColumn(
             color = if (isCenter) MedRed else MedTextPrimary.copy(alpha = alpha),
           )
         }
+      }
+    }
+  }
+}
+
+data class DropdownOption(val label: String, val value: String)
+
+fun List<String>.asOptions() = map { DropdownOption(it, it) }
+
+fun List<Pair<String, String>>.asLabeledOptions() = map { DropdownOption(it.first, it.second) }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditableDropdownField(
+  label: String,
+  value: String,
+  options: List<DropdownOption>,
+  onValueChange: (String) -> Unit,
+  modifier: Modifier = Modifier,
+  suffix: String? = null,
+  isError: Boolean = false,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  ExposedDropdownMenuBox(
+    expanded = expanded,
+    onExpandedChange = { expanded = it },
+    modifier = modifier.fillMaxWidth(),
+  ) {
+    OutlinedTextField(
+      value = value,
+      onValueChange = { expanded = false; onValueChange(it) },
+      label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+      singleLine = true,
+      isError = isError,
+      suffix = suffix?.let { { Text(it) } },
+      trailingIcon = {
+        Box(Modifier.menuAnchor(ExposedDropdownMenuAnchorType.SecondaryEditable)) {
+          ExposedDropdownMenuDefaults.TrailingIcon(expanded)
+        }
+      },
+      modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
+    )
+    ExposedDropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.exposedDropdownSize().heightIn(max = 220.dp),
+    ) {
+      options.forEach { option ->
+        DropdownMenuItem(
+          text = { Text(option.label) },
+          onClick = { onValueChange(option.value); expanded = false },
+        )
       }
     }
   }

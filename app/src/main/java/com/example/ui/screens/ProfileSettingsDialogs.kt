@@ -1,12 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,8 +38,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,13 +56,16 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.config.AppConfig
 import com.example.data.config.WebAiTarget
+import com.example.data.local.FormPresets
 import com.example.data.remote.GitHubUpdater
 import com.example.ui.TestBadgeState
 import com.example.ui.UpdateUiState
+import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.EditableDropdownField
+import com.example.ui.components.asOptions
 import com.example.ui.theme.MedBlue
 import com.example.ui.theme.MedBlueSoft
 import com.example.ui.theme.MedDivider
-import com.example.ui.theme.MedGreen
 import com.example.ui.theme.MedGreenDark
 import com.example.ui.theme.MedGreenSoft
 import com.example.ui.theme.MedRed
@@ -404,14 +402,7 @@ fun ImageServerConfigDialog(
           },
           modifier = Modifier.fillMaxWidth().testTag("image_token_input"),
         )
-        OutlinedTextField(
-          value = uploadField,
-          onValueChange = { uploadField = it },
-          label = { Text("Multipart 上传字段名") },
-          placeholder = { Text("file") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        EditableDropdownField("Multipart 上传字段名", uploadField, FormPresets.uploadFields.asOptions(), { uploadField = it })
         Surface(
           onClick = { onTest(baseUrl, tokenInput) },
           shape = RoundedCornerShape(12.dp),
@@ -463,29 +454,10 @@ fun WebAiTargetPickerDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        WebAiTarget.entries.forEach { target ->
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { pickedTarget = target }
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            RadioButton(
-              selected = target == pickedTarget,
-              onClick = { pickedTarget = target },
-              colors = RadioButtonDefaults.colors(selectedColor = MedRed),
-            )
-            Column {
-              Text(target.label, style = MaterialTheme.typography.bodyLarge, color = MedTextPrimary)
-              Text(
-                if (target == WebAiTarget.CUSTOM) currentCustomUrl.ifBlank { "手动填写任意网页 AI 网址" } else target.url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MedTextSecondary,
-              )
-            }
-          }
+        CompactDropdownField("默认目标", pickedTarget.label, WebAiTarget.entries.map { it.label },
+          { index, _ -> pickedTarget = WebAiTarget.entries[index] })
+        if (pickedTarget != WebAiTarget.CUSTOM) {
+          Text(pickedTarget.url, style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
         }
         if (pickedTarget == WebAiTarget.CUSTOM) {
           OutlinedTextField(

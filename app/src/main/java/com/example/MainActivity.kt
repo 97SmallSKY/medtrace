@@ -72,7 +72,8 @@ import com.example.ui.MainViewModel
 import com.example.ui.SettingsViewModel
 import com.example.ui.screens.AddCheckupDialog
 import com.example.ui.screens.AddManualVisitDialog
-import com.example.ui.screens.AddMedicationDialog
+import com.example.ui.screens.MedicationWizardScreen
+import com.example.data.local.MedicationEntity
 import com.example.ui.screens.AdherenceReportScreen
 import com.example.ui.screens.AiConsultationScreen
 import com.example.ui.screens.DoctorOrderNoteDialog
@@ -115,9 +116,15 @@ private enum class MainTab(
   PROFILE(R.string.nav_profile, Icons.Rounded.Person, Icons.Outlined.Person, "nav_profile"),
 }
 
+private enum class ArchiveAction(val label: String) {
+  CLEAR("清空档案"),
+  RESTORE_SAMPLE("恢复示例档案"),
+}
+
 private enum class SubScreen {
   NONE,
   INVENTORY,
+  MEDICATION_WIZARD,
   ADHERENCE_REPORT,
   OCR_VISIT,
 }
@@ -137,6 +144,7 @@ private fun MedTraceRootApp(
 
   var currentTab by remember { mutableStateOf(MainTab.TODAY) }
   var subScreen by remember { mutableStateOf(SubScreen.NONE) }
+  var resetAction by remember { mutableStateOf<ArchiveAction?>(null) }
   var showQuickRecordSheet by remember { mutableStateOf(false) }
   var showTranscribeUnconfiguredDialog by remember { mutableStateOf(false) }
 
@@ -144,7 +152,15 @@ private fun MedTraceRootApp(
   var aiContextRangeLabel by remember { mutableStateOf("近 30 天") }
   var aiReportSummary by remember { mutableStateOf<AdherenceSummary?>(null) }
 
-  var showAddMedDialog by remember { mutableStateOf(false) }
+  var wizardOrigin by remember { mutableStateOf(SubScreen.NONE) }
+  var editingMedication by remember { mutableStateOf<MedicationEntity?>(null) }
+  var startAtPlan by remember { mutableStateOf(false) }
+  fun openWizard(med: MedicationEntity? = null, plan: Boolean = false) {
+    wizardOrigin = subScreen
+    editingMedication = med
+    startAtPlan = plan
+    subScreen = SubScreen.MEDICATION_WIZARD
+  }
   var showDoctorOrderDialog by remember { mutableStateOf(false) }
   var showAddCheckupDialog by remember { mutableStateOf(false) }
   var showAddVisitDialog by remember { mutableStateOf(false) }
@@ -156,6 +172,7 @@ private fun MedTraceRootApp(
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_START) {
         settingsViewModel.triggerForegroundLogSync()
+        settingsViewModel.triggerForegroundCloudSync()
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -184,6 +201,30 @@ private fun MedTraceRootApp(
   }
 
   when (subScreen) {
+    SubScreen.MEDICATION_WIZARD -> MedicationWizardScreen(
+      drugCatalog = uiState.drugCatalog,
+      existingMedications = uiState.medications,
+      medication = editingMedication,
+      schedules = uiState.schedules,
+      startAtPlan = startAtPlan,
+      onDismiss = { subScreen = wizardOrigin },
+      onSave = { med, plan ->
+        if (editingMedication == null) {
+          viewModel.addMedicationWithPlan(
+            med.name, med.specification, med.remainingCount, med.packSize,
+            med.lowStockThreshold, med.unit, med.formType, plan,
+          )
+        } else {
+          viewModel.updateMedicationWithPlan(med, plan)
+        }
+        subScreen = wizardOrigin
+      },
+      onSaveOneTime = { name, spec, unit, form, dose, time, note, id, deduct ->
+        viewModel.recordOneTimeMedication(name, spec, unit, form, dose, time, note, id, deduct)
+        subScreen = wizardOrigin
+      },
+    )
+
     SubScreen.INVENTORY -> {
       BackHandler { subScreen = SubScreen.NONE }
       Scaffold(
@@ -197,11 +238,11 @@ private fun MedTraceRootApp(
           selectedMedicationId = uiState.selectedMedicationId,
           lowStockCount = uiState.lowStockCount,
           onBack = { subScreen = SubScreen.NONE },
-          onAddMedicationClick = { showAddMedDialog = true },
+          onAddMedicationClick = { openWizard() },
           onSelectMedication = viewModel::selectMedication,
           onRestock = viewModel::restockMedication,
           onUpdateMedication = viewModel::updateMedicationField,
-          onUpdateSchedulePlan = viewModel::updateMedicationSchedulePlan,
+          onEditMedication = ::openWizard,
           onSoftDeleteMedication = viewModel::softDeleteMedication,
           modifier = Modifier.padding(innerPadding),
         )
@@ -288,7 +329,7 @@ private fun MedTraceRootApp(
                 onSaveMedStatus = viewModel::saveMedicationLogStatus,
                 onToggleCheckup = { viewModel.toggleCheckup(it.checkup) },
                 onConfirmGroupAll = viewModel::confirmGroupAll,
-                onRestoreSampleData = viewModel::restoreSampleData,
+                onRestoreSampleData = { resetAction = ArchiveAction.RESTORE_SAMPLE },
               )
             MainTab.TIMELINE ->
               TimelineScreen(
@@ -343,14 +384,29 @@ private fun MedTraceRootApp(
                 todayState = uiState,
                 settingsState = settingsState,
                 settingsViewModel = settingsViewModel,
-                onClearSampleData = viewModel::clearSampleData,
-                onRestoreSampleData = viewModel::restoreSampleData,
+                onClearSampleData = { resetAction = ArchiveAction.CLEAR },
+                onRestoreSampleData = { resetAction = ArchiveAction.RESTORE_SAMPLE },
                 onShowMessage = viewModel::showMessage,
               )
           }
         }
       }
     }
+  }
+
+  resetAction?.let { action ->
+    AlertDialog(
+      onDismissRequest = { resetAction = null },
+      title = { Text(action.label) },
+      text = { Text("操作会清空现有健康记录和 AI 对话。系统会先自动创建本地备份，备份失败时停止操作。") },
+      confirmButton = {
+        TextButton(onClick = {
+          viewModel.resetArchive(action == ArchiveAction.RESTORE_SAMPLE, settingsViewModel::refreshLocalBackups)
+          resetAction = null
+        }) { Text("确认${action.label}", color = MedRed) }
+      },
+      dismissButton = { TextButton(onClick = { resetAction = null }) { Text("取消") } },
+    )
   }
 
   if (showQuickRecordSheet) {
@@ -363,7 +419,7 @@ private fun MedTraceRootApp(
           QuickRecordOption.MANUAL_VISIT -> showAddVisitDialog = true
           QuickRecordOption.DOCTOR_ORDER -> showDoctorOrderDialog = true
           QuickRecordOption.CHECKUP_PLAN -> showAddCheckupDialog = true
-          QuickRecordOption.ADD_MEDICATION -> showAddMedDialog = true
+          QuickRecordOption.ADD_MEDICATION -> openWizard()
         }
       },
     )
@@ -401,26 +457,6 @@ private fun MedTraceRootApp(
     )
   }
 
-  if (showAddMedDialog) {
-    AddMedicationDialog(
-      drugCatalog = uiState.drugCatalog,
-      existingMedications = uiState.medications,
-      onDismiss = { showAddMedDialog = false },
-      onSave = { name, spec, remaining, packSize, lowThreshold, unit, formType, plan ->
-        viewModel.addMedicationWithPlan(
-          name, spec, remaining, packSize, lowThreshold, unit, formType, plan
-        )
-        showAddMedDialog = false
-      },
-      onSaveOneTime = { name, spec, unit, formType, doseAmount, takenTime, note, linkedMedId, syncStock ->
-        viewModel.recordOneTimeMedication(
-          name, spec, unit, formType, doseAmount, takenTime, note, linkedMedId, syncStock
-        )
-        showAddMedDialog = false
-      },
-    )
-  }
-
   if (showDoctorOrderDialog) {
     DoctorOrderNoteDialog(
       hospitalHistory = uiState.hospitalHistory,
@@ -438,10 +474,11 @@ private fun MedTraceRootApp(
 
   if (showAddCheckupDialog) {
     AddCheckupDialog(
+      initialDate = uiState.selectedDateIso,
       hospitalHistory = uiState.hospitalHistory,
       onDismiss = { showAddCheckupDialog = false },
-      onSave = { title, hospital, location, time, leadMinutes ->
-        viewModel.addCheckup(title, hospital, location, time, leadMinutes)
+      onSave = { title, hospital, location, date, time, leadMinutes ->
+        viewModel.addCheckup(title, hospital, location, date, time, leadMinutes)
         showAddCheckupDialog = false
       },
     )

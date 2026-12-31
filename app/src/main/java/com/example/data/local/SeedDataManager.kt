@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.appMetaDataStore by preferencesDataStore(name = "medtrace_meta")
+internal val Context.appMetaDataStore by preferencesDataStore(name = "medtrace_meta")
 
 object SeedDataManager {
   private val KEY_INITIALIZED = booleanPreferencesKey("sample_data_initialized_v2")
@@ -40,17 +40,30 @@ object SeedDataManager {
     ensureDrugCatalogUpToDate(context, db)
     val prefs = context.appMetaDataStore.data.first()
     if (prefs[KEY_INITIALIZED] == true) return
-    populateSampleArchive(db)
+    val seeded = db.withTransaction {
+      val hasRecords = db.openHelper.readableDatabase.query(
+        """SELECT EXISTS(SELECT 1 FROM medications) OR EXISTS(SELECT 1 FROM medical_visits)
+          OR EXISTS(SELECT 1 FROM medication_logs) OR EXISTS(SELECT 1 FROM doctor_orders)
+          OR EXISTS(SELECT 1 FROM checkup_records) OR EXISTS(SELECT 1 FROM vital_records)
+          OR EXISTS(SELECT 1 FROM ai_consultations) OR EXISTS(SELECT 1 FROM ai_advice)
+          OR EXISTS(SELECT 1 FROM hospital_history) OR EXISTS(SELECT 1 FROM drug_catalog WHERE isUserCustom = 1)"""
+      ).use { it.moveToFirst() && it.getInt(0) != 0 }
+      if (!hasRecords) populateSampleArchive(db)
+      !hasRecords
+    }
     context.appMetaDataStore.edit {
       it[KEY_INITIALIZED] = true
-      it[KEY_IS_SAMPLE_ACTIVE] = true
+      it[KEY_IS_SAMPLE_ACTIVE] = seeded
     }
   }
 
   suspend fun restoreSampleArchive(context: Context, db: MedTraceDatabase) {
-    clearAllData(context, db)
+    DatabaseSafetyBackup.createSnapshotBeforeRiskyAction(context, db, "pre_sample_reset")
     ensureDrugCatalogUpToDate(context, db)
-    populateSampleArchive(db)
+    db.withTransaction {
+      clearRecords(db)
+      populateSampleArchive(db)
+    }
     context.appMetaDataStore.edit {
       it[KEY_INITIALIZED] = true
       it[KEY_IS_SAMPLE_ACTIVE] = true
@@ -58,24 +71,27 @@ object SeedDataManager {
   }
 
   suspend fun clearAllData(context: Context, db: MedTraceDatabase) {
-    db.withTransaction {
-      db.aiDao().deleteAllMessages()
-      db.aiDao().deleteAllSessions()
-      db.aiAdviceDao().deleteAll()
-      db.visitDao().deleteAllImages()
-      db.visitDao().deleteAllVisits()
-      db.logDao().deleteAll()
-      db.orderDao().deleteAll()
-      db.checkupDao().deleteAll()
-      db.scheduleDao().deleteAll()
-      db.medicationDao().deleteAll()
-      db.vitalDao().deleteAll()
-      db.hospitalHistoryDao().deleteAll()
-    }
+    DatabaseSafetyBackup.createSnapshotBeforeRiskyAction(context, db, "pre_sample_reset")
+    db.withTransaction { clearRecords(db) }
     context.appMetaDataStore.edit {
       it[KEY_INITIALIZED] = true
       it[KEY_IS_SAMPLE_ACTIVE] = false
     }
+  }
+
+  private suspend fun clearRecords(db: MedTraceDatabase) {
+    db.aiDao().deleteAllMessages()
+    db.aiDao().deleteAllSessions()
+    db.aiAdviceDao().deleteAll()
+    db.visitDao().deleteAllImages()
+    db.visitDao().deleteAllVisits()
+    db.logDao().deleteAll()
+    db.orderDao().deleteAll()
+    db.checkupDao().deleteAll()
+    db.scheduleDao().deleteAll()
+    db.medicationDao().deleteAll()
+    db.vitalDao().deleteAll()
+    db.hospitalHistoryDao().deleteAll()
   }
 
   private suspend fun populateSampleArchive(db: MedTraceDatabase) {

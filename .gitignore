@@ -23,3 +23,4 @@ debug.keystore
 *.jks
 *.keystore
 google-services.json
+medtrace-config.json

@@ -37,7 +37,7 @@ import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.ListAlt
+import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Person
@@ -492,7 +492,7 @@ fun ProfileSettingsScreen(
           Column(modifier = Modifier.weight(1f)) {
             Text("启用自建数据同步", style = MaterialTheme.typography.bodyLarge, color = MedTextPrimary)
             Text(
-              "已预留 DataSyncApi 协议，暂未执行全量拉推合并",
+              "进入前台时上传健康记录和 AI 对话，仅手动恢复",
               style = MaterialTheme.typography.labelSmall,
               color = MedTextSecondary,
             )
@@ -523,6 +523,7 @@ fun ProfileSettingsScreen(
             Text("测试连通性（GET /health）", style = MaterialTheme.typography.labelLarge, color = MedBlue)
           }
         }
+        BackupActions(settingsState, settingsViewModel)
         if (settingsState.syncTestState !is TestBadgeState.Idle) {
           Spacer(modifier = Modifier.height(8.dp))
           TestStatusBanner(settingsState.syncTestState)
@@ -627,7 +628,7 @@ fun ProfileSettingsScreen(
             modifier = Modifier.weight(1f).height(48.dp).testTag("settings_view_logs_button"),
           ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-              Icon(Icons.Rounded.ListAlt, contentDescription = null, tint = MedTextPrimary, modifier = Modifier.size(18.dp))
+              Icon(Icons.AutoMirrored.Rounded.ListAlt, contentDescription = null, tint = MedTextPrimary, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(6.dp))
               Text("查看 / 清空日志", style = MaterialTheme.typography.labelLarge, color = MedTextPrimary, maxLines = 1)
             }
@@ -740,7 +741,7 @@ fun ProfileSettingsScreen(
               color = if (todayState.isSampleDataActive) MedGreenSoft else MedRedSoft,
             ) {
               Text(
-                text = if (todayState.isSampleDataActive) "已加载" else "已清空",
+                text = if (todayState.isSampleDataActive) "已加载" else "未启用示例",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = if (todayState.isSampleDataActive) MedGreenDark else MedRed,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -821,6 +822,8 @@ fun ProfileSettingsScreen(
 
   if (showSyncDialog) {
     SyncServerConfigDialog(
+      state = settingsState,
+      viewModel = settingsViewModel,
       config = config,
       testState = settingsState.syncTestState,
       onTest = settingsViewModel::testSyncConnection,

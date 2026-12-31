@@ -506,11 +506,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun updateMedicationSchedulePlan(medication: MedicationEntity, plan: MedicationSchedulePlan) {
+  fun updateMedicationWithPlan(medication: MedicationEntity, plan: MedicationSchedulePlan) {
     viewModelScope.launch {
-      repository.replaceMedicationSchedules(medication, plan)
+      repository.updateMedicationWithPlan(medication, plan)
       ReminderScheduler.scheduleAllActiveReminders(app, database)
-      _snackbarMessage.value = "已更新「${medication.shortName}」服药计划并同步闹钟提醒"
+      _snackbarMessage.value = "已更新「${medication.shortName}」及服药计划"
     }
   }
 
@@ -543,6 +543,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     title: String,
     hospital: String,
     location: String,
+    date: String,
     time: String,
     reminderLeadMinutes: Int = 0,
   ) {
@@ -551,7 +552,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         title = title,
         hospital = hospital,
         location = location,
-        scheduledDate = _selectedDateIso.value,
+        scheduledDate = date,
         scheduledTime = time,
         reminderLeadMinutes = reminderLeadMinutes,
       )
@@ -753,19 +754,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun clearSampleData() {
+  fun resetArchive(restoreSamples: Boolean, onBackupCreated: () -> Unit) {
     viewModelScope.launch(Dispatchers.IO) {
-      SeedDataManager.clearAllData(getApplication(), database)
+      try {
+        if (restoreSamples) SeedDataManager.restoreSampleArchive(app, database)
+        else SeedDataManager.clearAllData(app, database)
+      } catch (e: java.io.IOException) {
+        _snackbarMessage.value = "档案操作失败，请检查本地存储空间。${e.localizedMessage}"
+        return@launch
+      }
+      onBackupCreated()
       ReminderScheduler.scheduleAllActiveReminders(app, database)
-      _snackbarMessage.value = "已清空全部示例健康档案"
-    }
-  }
-
-  fun restoreSampleData() {
-    viewModelScope.launch(Dispatchers.IO) {
-      SeedDataManager.restoreSampleArchive(getApplication(), database)
-      ReminderScheduler.scheduleAllActiveReminders(app, database)
-      _snackbarMessage.value = "已恢复示例健康档案"
+      val action = if (restoreSamples) "已恢复示例档案" else "已清空档案"
+      _snackbarMessage.value = "$action，已自动创建本地备份"
     }
   }
 

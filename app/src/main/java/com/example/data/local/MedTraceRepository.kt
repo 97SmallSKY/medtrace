@@ -406,7 +406,7 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
       }
     }
 
-  suspend fun replaceMedicationSchedules(
+  suspend fun updateMedicationWithPlan(
     medication: MedicationEntity,
     plan: MedicationSchedulePlan,
   ) =
@@ -431,9 +431,20 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
             )
           )
 
-        // 3. Insert new schedules and generate today's PENDING logs where due
+        // 同一时间已打卡时，保留打卡快照，只关联新计划，避免再次响铃。
         newEntities.forEach { schedule ->
           val scheduleId = db.scheduleDao().insert(schedule)
+          val linked = db.openHelper.writableDatabase.compileStatement(
+            """UPDATE medication_logs SET scheduleId = ? WHERE medicationId = ?
+              AND scheduledDate = ? AND scheduledTimeOfDay = ? AND scheduleId IS NOT NULL"""
+          ).use { statement ->
+            statement.bindLong(1, scheduleId)
+            statement.bindLong(2, medication.id)
+            statement.bindString(3, todayIso)
+            statement.bindString(4, schedule.timeOfDay)
+            statement.executeUpdateDelete()
+          }
+          if (linked > 0) return@forEach
           val resolvedTodayDose = ScheduleDoseResolver.resolveDoseForDate(schedule.copy(id = scheduleId), todayIso)
           if (resolvedTodayDose != null) {
             db.logDao()

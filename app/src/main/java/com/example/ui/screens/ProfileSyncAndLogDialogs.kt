@@ -72,6 +72,9 @@ import com.example.data.logging.DiagnosticLogger
 import com.example.data.logging.LogLevel
 import com.example.data.logging.LogTag
 import com.example.ui.TestBadgeState
+import com.example.ui.SettingsUiState
+import com.example.ui.SettingsViewModel
+import com.example.ui.components.CompactDropdownField
 import com.example.ui.theme.MedAmberDark
 import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBlue
@@ -298,7 +301,48 @@ fun JsonConfigImportExportDialog(
 }
 
 @Composable
+internal fun BackupActions(
+  state: SettingsUiState,
+  viewModel: SettingsViewModel,
+  saved: Boolean = true,
+) {
+  val available = state.backupState !is TestBadgeState.Testing
+  val cloud = saved && state.config.isSyncServerConfigured && available
+  val backups = state.localBackups
+  var selected by remember(backups) { mutableStateOf(0) }
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (!saved) Text("请先保存同步地址和密钥，再操作云端备份", style = MaterialTheme.typography.bodySmall)
+    Button(onClick = viewModel::pushCloudBackupManual, enabled = cloud, modifier = Modifier.fillMaxWidth()) {
+      Text("立即备份到云端")
+    }
+    OutlinedButton(onClick = viewModel::pullCloudBackupManual, enabled = cloud, modifier = Modifier.fillMaxWidth()) {
+      Text("从云端合并恢复")
+    }
+    if (backups.isNotEmpty()) {
+      val labels = backups.map {
+        val reason = when {
+          it.name.startsWith("pre_sample_reset") -> "清空前"
+          it.name.startsWith("pre_cloud_pull") -> "合并前"
+          else -> "升级前"
+        }
+        "$reason · " + SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(it.lastModified()))
+      }
+      CompactDropdownField("本地自动备份", labels[selected], labels, { index, _ -> selected = index })
+    }
+    OutlinedButton(
+      onClick = { viewModel.restoreLatestLocalDbBackup(backups[selected]) },
+      enabled = available && backups.isNotEmpty(),
+      modifier = Modifier.fillMaxWidth(),
+    ) { Text("恢复本地升级备份") }
+    if (!available) Text("正在处理档案，请稍候…")
+    else TestStatusBanner(state.backupState)
+  }
+}
+
+@Composable
 fun SyncServerConfigDialog(
+  state: SettingsUiState,
+  viewModel: SettingsViewModel,
   config: AppConfig,
   testState: TestBadgeState,
   onTest: (baseUrl: String, tokenInput: String) -> Unit,
@@ -321,7 +365,7 @@ fun SyncServerConfigDialog(
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Text(
-          text = "预留自建同步接口契约（DataSyncApi），后端对接 PostgreSQL 后将复用此地址与鉴权 Token。",
+          text = "自动备份会上传健康记录和 AI 对话到自建服务器。恢复时合并记录，保留本地档案。",
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )
@@ -383,6 +427,7 @@ fun SyncServerConfigDialog(
           }
         }
         TestStatusBanner(testState)
+        BackupActions(state, viewModel, baseUrl == config.syncBaseUrl && tokenInput.isBlank())
       }
     },
     confirmButton = {

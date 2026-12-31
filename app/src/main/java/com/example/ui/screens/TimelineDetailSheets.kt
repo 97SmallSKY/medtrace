@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -37,7 +36,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +69,7 @@ import com.example.data.local.CheckupRecordEntity
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.DoctorOrderEntity
+import com.example.data.local.FormPresets
 import com.example.data.local.HospitalHistoryEntity
 import com.example.data.local.LinkedMedIds
 import com.example.data.local.MedStatus
@@ -78,12 +77,14 @@ import com.example.data.local.MedicalDepartments
 import com.example.data.local.MedicalImageEntity
 import com.example.data.local.MedicalVisitEntity
 import com.example.data.local.MedicationEntity
+import com.example.data.local.MedicationEnums
 import com.example.data.local.MedicationLogEntity
 import com.example.data.local.QuantityFormatter
+import com.example.ui.components.CompactDropdownField
 import com.example.ui.components.DepartmentPickerField
-import com.example.ui.components.EnumChipRow
-import com.example.ui.components.EnumChipsWithInput
+import com.example.ui.components.EditableDropdownField
 import com.example.ui.components.HospitalAutocompleteField
+import com.example.ui.components.asOptions
 import com.example.ui.theme.MedAmber
 import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBlue
@@ -196,16 +197,16 @@ fun VisitDetailDialog(
             Text("关联病历图片（点击全屏缩放）", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               items(items = images, key = { it.id }) { img ->
-                val f = File(img.localPath)
-                if (f.exists()) {
+                val source = if (File(img.localPath).exists()) img.localPath else img.remoteUrl
+                if (!source.isNullOrBlank()) {
                   AsyncImage(
-                    model = f,
+                    model = source,
                     contentDescription = "病历原图",
                     contentScale = ContentScale.Crop,
                     modifier =
                       Modifier.size(width = 112.dp, height = 88.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { fullscreenImagePath = img.localPath },
+                        .clickable { fullscreenImagePath = source },
                   )
                 }
               }
@@ -463,13 +464,7 @@ fun DoctorOrderDetailDialog(
             }
           }
         } else {
-          OutlinedTextField(
-            value = title,
-            onValueChange = { title = it },
-            label = { Text("记录标题") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
+          EditableDropdownField("医嘱标题", title, FormPresets.orderTitles.asOptions(), { title = it })
           HospitalAutocompleteField(
             value = hospital,
             onValueChange = { hospital = it },
@@ -489,33 +484,7 @@ fun DoctorOrderDetailDialog(
             modifier = Modifier.fillMaxWidth(),
           )
           if (allMedications.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text("关联药品（可选，支持多选）", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
-              FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                allMedications.forEach { med ->
-                  val sel = med.id in selectedMedIds
-                  val label = if (med.isDeleted) "${med.shortName}（已停用）" else med.shortName
-                  Surface(
-                    onClick = {
-                      selectedMedIds = if (sel) selectedMedIds - med.id else selectedMedIds + med.id
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (sel) MedRedSoft else MedSurfaceMuted,
-                    border = BorderStroke(1.dp, if (sel) MedRed else MedDivider),
-                  ) {
-                    Text(
-                      text = if (sel) "✓ $label" else label,
-                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
-                      color = if (sel) MedRed else MedTextPrimary,
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
-                  }
-                }
-              }
-            }
+            LinkedMedicationDropdown(allMedications, selectedMedIds) { selectedMedIds = it }
           }
           if (order.audioLocalPath != null || transcript.isNotBlank()) {
             OutlinedTextField(
@@ -605,6 +574,7 @@ fun CheckupDetailEditDialog(
   var location by remember(checkup.id) { mutableStateOf(checkup.location) }
   var dateIso by remember(checkup.id) { mutableStateOf(checkup.scheduledDate) }
   var time by remember(checkup.id) { mutableStateOf(checkup.scheduledTime) }
+  val normalizedTime = normalizeTimeText(time)
   var status by remember(checkup.id) { mutableStateOf(checkup.status) }
   var leadMinutes by remember(checkup.id) { mutableIntStateOf(checkup.reminderLeadMinutes) }
   var resultSummary by remember(checkup.id) { mutableStateOf(checkup.resultSummary) }
@@ -678,74 +648,20 @@ fun CheckupDetailEditDialog(
             }
           }
         } else {
-          EnumChipsWithInput(
-            label = "检查项目",
-            value = title,
-            onValueChange = { title = it },
-            options = CheckupEnums.PRESET_ITEMS,
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-              value = dateIso,
-              onValueChange = { dateIso = it },
-              label = { Text("日期 (yyyy-MM-dd)") },
-              singleLine = true,
-              modifier = Modifier.weight(1.2f),
-            )
-            OutlinedTextField(
-              value = time,
-              onValueChange = { time = it },
-              label = { Text("时间 (HH:mm)") },
-              singleLine = true,
-              modifier = Modifier.weight(0.9f),
-            )
-          }
-          EnumChipRow(
-            options = CheckupEnums.TIME_PRESETS,
-            selected = time,
-            onSelect = { time = it },
-          )
+          EditableDropdownField("检查项目", title, CheckupEnums.PRESET_ITEMS.asOptions(), { title = it })
+          RecordDateTimeRow("检查日期", dateIso, { dateIso = it }, time, { time = it })
           HospitalAutocompleteField(
             value = hospital,
             onValueChange = { hospital = it },
             hospitals = hospitalHistory,
           )
-          OutlinedTextField(
-            value = location,
-            onValueChange = { location = it },
-            label = { Text("科室 / 地点") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Text("检查状态", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
+          EditableDropdownField("科室 / 地点", location, FormPresets.locations.asOptions(), { location = it })
           val statusOptions =
             listOf("待完成" to CheckupStatus.UPCOMING, "已完成" to CheckupStatus.DONE, "未完成" to CheckupStatus.MISSED)
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            statusOptions.forEach { (label, code) ->
-              val sel = status == code
-              Surface(
-                onClick = { status = code },
-                shape = RoundedCornerShape(10.dp),
-                color = if (sel) MedBlueSoft else MedSurfaceMuted,
-                border = BorderStroke(1.dp, if (sel) MedBlue else MedDivider),
-              ) {
-                Text(
-                  label,
-                  style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
-                  color = if (sel) MedBlue else MedTextPrimary,
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                )
-              }
-            }
-          }
-          Text("提前提醒时间", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
-          EnumChipRow(
-            options = CheckupEnums.LEAD_TIME_OPTIONS.map { it.first },
-            selected = CheckupEnums.leadLabel(leadMinutes),
-            onSelect = { picked ->
-              leadMinutes = CheckupEnums.LEAD_TIME_OPTIONS.firstOrNull { it.first == picked }?.second ?: 0
-            },
-          )
+          CompactDropdownField("检查状态", statusOptions.firstOrNull { it.second == status }?.first ?: status,
+            statusOptions.map { it.first }, { i, _ -> status = statusOptions[i].second })
+          CompactDropdownField("提前提醒", CheckupEnums.leadLabel(leadMinutes), CheckupEnums.LEAD_TIME_OPTIONS.map { it.first },
+            { i, _ -> leadMinutes = CheckupEnums.LEAD_TIME_OPTIONS[i].second })
           OutlinedTextField(
             value = resultSummary,
             onValueChange = { resultSummary = it },
@@ -760,7 +676,7 @@ fun CheckupDetailEditDialog(
     confirmButton = {
       if (editing) {
         Button(
-          enabled = title.isNotBlank(),
+          enabled = title.isNotBlank() && normalizedTime != null,
           onClick = {
             onSave(
               checkup.copy(
@@ -768,7 +684,7 @@ fun CheckupDetailEditDialog(
                 hospital = hospital.trim().ifBlank { "市人民医院" },
                 location = location.trim().ifBlank { "门诊部" },
                 scheduledDate = dateIso.trim().ifBlank { checkup.scheduledDate },
-                scheduledTime = time.trim().ifBlank { "09:00" },
+                scheduledTime = normalizedTime!!,
                 status = status,
                 reminderLeadMinutes = leadMinutes,
                 resultSummary = resultSummary.trim(),
@@ -923,13 +839,8 @@ private fun TimelineLogStatusEditDialog(
   var note by remember(log.id, log.note) { mutableStateOf(log.note) }
   var syncStock by remember(log.id) { mutableStateOf(true) }
 
-  val statusChoices =
-    listOf(
-      "已服" to MedStatus.TAKEN,
-      "推迟" to MedStatus.DELAYED,
-      "跳过" to MedStatus.SKIPPED,
-      "漏服" to MedStatus.MISSED,
-    )
+  val needsTime = status == MedStatus.TAKEN || status == MedStatus.DELAYED
+  val normalizedTime = if (needsTime) normalizeTimeText(actualTime) else null
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -970,42 +881,13 @@ private fun TimelineLogStatusEditDialog(
             style = MaterialTheme.typography.bodySmall,
             color = MedTextSecondary,
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            statusChoices.forEach { (label, code) ->
-              val sel = status == code
-              Surface(
-                onClick = { status = code },
-                shape = RoundedCornerShape(10.dp),
-                color = if (sel) MedRedSoft else MedSurfaceMuted,
-                border = BorderStroke(1.dp, if (sel) MedRed else MedDivider),
-                modifier = Modifier.weight(1f),
-              ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                  Text(
-                    label,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
-                    color = if (sel) MedRed else MedTextPrimary,
-                  )
-                }
-              }
-            }
+          CompactDropdownField("打卡状态", FormPresets.statuses[status] ?: "待服", FormPresets.statuses.values.toList(),
+            { i, _ -> status = FormPresets.statuses.keys.elementAt(i) })
+          if (needsTime) {
+            EditableDropdownField("实际服药时间", actualTime, MedicationEnums.TIME_PRESETS.asOptions(),
+              { actualTime = it }, isError = normalizedTime == null)
           }
-          if (status == MedStatus.TAKEN || status == MedStatus.DELAYED) {
-            OutlinedTextField(
-              value = actualTime,
-              onValueChange = { actualTime = it },
-              label = { Text("实际服药时间（HH:mm）") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
-            )
-          }
-          OutlinedTextField(
-            value = note,
-            onValueChange = { note = it },
-            label = { Text("备注（选填）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
+          EditableDropdownField("备注原因", note, FormPresets.logNotes.asOptions(), { note = it })
           Row(
             modifier =
               Modifier.fillMaxWidth()
@@ -1027,8 +909,9 @@ private fun TimelineLogStatusEditDialog(
     confirmButton = {
       if (editing) {
         Button(
+          enabled = !needsTime || normalizedTime != null,
           onClick = {
-            onSave(status, actualTime.takeIf { it.isNotBlank() }, note, syncStock)
+            onSave(status, normalizedTime, note, syncStock)
             editing = false
           },
           colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),
@@ -1093,7 +976,7 @@ private fun FullscreenZoomImageDialog(
       contentAlignment = Alignment.Center,
     ) {
       AsyncImage(
-        model = File(path),
+        model = path,
         contentDescription = "病历原图全屏预览",
         contentScale = ContentScale.Fit,
         modifier =
@@ -1227,14 +1110,8 @@ fun AiAdviceDetailDialog(
             maxLines = 2,
             modifier = Modifier.fillMaxWidth(),
           )
-          OutlinedTextField(
-            value = sourceLabel,
-            onValueChange = { sourceLabel = it },
-            label = { Text("来源标签") },
-            placeholder = { Text("例如：AI 问诊 · 近30天总结") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
+          EditableDropdownField("来源标签", sourceLabel, listOf("AI 问诊", "网页 AI", "自建服务器 AI").asOptions(),
+            { sourceLabel = it })
           OutlinedTextField(
             value = adviceBody,
             onValueChange = { adviceBody = it },

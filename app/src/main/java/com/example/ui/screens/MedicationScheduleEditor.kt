@@ -8,24 +8,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
@@ -52,15 +44,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CourseType
 import com.example.data.local.CycleUnit
 import com.example.data.local.DateUtils
 import com.example.data.local.DistributionMode
-import com.example.data.local.MedicationEntity
+import com.example.data.local.FormPresets
 import com.example.data.local.MedicationEnums
-import com.example.data.local.MedicationScheduleEntity
 import com.example.data.local.MedicationSchedulePlan
 import com.example.data.local.OverdueMode
 import com.example.data.local.QuantityFormatter
@@ -68,8 +58,10 @@ import com.example.data.local.ScheduleDoseResolver
 import com.example.data.local.ScheduleMode
 import com.example.ui.components.CompactDropdownField
 import com.example.ui.components.DatePickerTriggerField
-import com.example.ui.components.FractionQuickChips
+import com.example.ui.components.DropdownOption
+import com.example.ui.components.EditableDropdownField
 import com.example.ui.components.WheelTimePickerDialog
+import com.example.ui.components.asLabeledOptions
 import com.example.ui.theme.MedAmberDark
 import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBlue
@@ -99,13 +91,9 @@ fun MedicationScheduleEditorSection(
   unit: String,
   onPlanChange: (MedicationSchedulePlan) -> Unit,
   modifier: Modifier = Modifier,
-  showCourseSwitcher: Boolean = false,
 ) {
   var fixedDoseText by remember(plan.scheduleMode, plan.courseType) {
     mutableStateOf(QuantityFormatter.format(plan.fixedDoseAmount))
-  }
-  var specialCountText by remember(plan.cycleUnit) {
-    mutableStateOf(plan.specialDaysCount.toString())
   }
   var specialDoseText by remember(plan.scheduleMode) {
     mutableStateOf(QuantityFormatter.format(plan.specialDoseAmount))
@@ -135,76 +123,20 @@ fun MedicationScheduleEditorSection(
   val isShortTerm = plan.courseType == CourseType.SHORT_TERM
 
   Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    // 0. 编辑态可选疗程下拉（短期疗程 / 长期用药）
-    if (showCourseSwitcher) {
-      val courseOptions = listOf(CourseType.SHORT_TERM to "短期疗程", CourseType.LONG_TERM to "长期用药")
-      CompactDropdownField(
-        label = "用药疗程",
-        selectedLabel = CourseType.labelOf(plan.courseType),
-        options = courseOptions.map { it.second },
-        onSelect = { idx, _ ->
-          val type = courseOptions[idx].first
-          if (plan.courseType != type) {
-            val nextEnd =
-              if (type == CourseType.SHORT_TERM) {
-                plan.endDate.takeIf { it.isNotBlank() && it >= safeStart }
-                  ?: ScheduleDoseResolver.addDaysIso(safeStart, 6)
-              } else ""
-            onPlanChange(
-              plan.copy(
-                courseType = type,
-                endDate = nextEnd,
-                scheduleMode = if (type == CourseType.SHORT_TERM) ScheduleMode.DAILY_FIXED else plan.scheduleMode,
-              )
-            )
-          }
-        },
-      )
-    }
-
-    // 0.5 短期疗程起止设置：疗程时长下拉 + 单一日历选择起止日期
     if (isShortTerm) {
-      val durationPresets = MedicationEnums.SHORT_TERM_DAY_PRESETS
-      val durationLabels = durationPresets.map { "$it 天" } + "自定义起止日期"
-      val matchedPresetIdx = durationPresets.indexOf(currentDurationDays)
-      val durationDisplay =
-        if (matchedPresetIdx >= 0) "$currentDurationDays 天" else "自定义（共 $currentDurationDays 天）"
-
-      Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MedBlueBg,
-        border = BorderStroke(1.dp, MedBlue.copy(alpha = 0.25f)),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(
-            text = "短期疗程起止设置（到期后自动结束并停发闹钟）",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = MedBlue,
-          )
-          // 第一行：等宽「疗程时长」下拉框
-          CompactDropdownField(
-            label = "疗程时长",
-            selectedLabel = durationDisplay,
-            options = durationLabels,
-            onSelect = { idx, _ ->
-              if (idx < durationPresets.size) {
-                val days = durationPresets[idx]
-                val computedEnd = ScheduleDoseResolver.addDaysIso(safeStart, days - 1)
-                onPlanChange(plan.copy(startDate = safeStart, endDate = computedEnd))
-              } else {
-                showShortTermRangePicker = true
-              }
-            },
-          )
-          // 第二行：统一「起止日期」入口，点击在同一个日历中依次选择开始与结束日期
-          DatePickerTriggerField(
-            label = "起止日期（点击日历选择开始与结束）",
-            value = "$safeStart  至  $safeEnd",
-            onClick = { showShortTermRangePicker = true },
-            modifier = Modifier.fillMaxWidth().testTag("short_term_date_range"),
-          )
-        }
+      val durations = MedicationEnums.SHORT_TERM_DAY_PRESETS
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CompactDropdownField(
+          "疗程时长", "$currentDurationDays 天", durations.map { "$it 天" } + "自定义起止日期",
+          { i, _ ->
+            if (i == durations.size) showShortTermRangePicker = true
+            else onPlanChange(plan.copy(startDate = safeStart, endDate = ScheduleDoseResolver.addDaysIso(safeStart, durations[i] - 1)))
+          }, Modifier.weight(0.4f),
+        )
+        DatePickerTriggerField(
+          "起止日期", "${safeStart.takeLast(5)} 至 ${safeEnd.takeLast(5)}", { showShortTermRangePicker = true },
+          Modifier.weight(0.6f).testTag("short_term_date_range"),
+        )
       }
     }
 
@@ -274,43 +206,43 @@ fun MedicationScheduleEditorSection(
             }
           }
         }
-      }
-
-      OutlinedButton(
-        onClick = {
-          val suggested = suggestNextTime(plan.timesOfDay)
-          wheelTimeTarget = WheelTimeTarget(editingExistingTime = null, initialTime = suggested)
-        },
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MedRed.copy(alpha = 0.55f)),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = MedRed),
-        modifier = Modifier.fillMaxWidth().testTag("add_time_wheel_button"),
-      ) {
-        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("添加服药时间", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        OutlinedButton(
+          onClick = { wheelTimeTarget = WheelTimeTarget(null, suggestNextTime(plan.timesOfDay)) },
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.testTag("add_time_wheel_button"),
+        ) {
+          Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+          Text("添加时间", style = MaterialTheme.typography.labelLarge)
+        }
       }
     }
 
-    // 2. 服药说明（统一紧凑下拉框）
-    val normalizedMealNote = MedicationEnums.normalizeMealNote(plan.mealNote)
-    CompactDropdownField(
-      label = "服药说明",
-      selectedLabel = normalizedMealNote,
-      options = MedicationEnums.MEAL_NOTES,
-      onSelect = { _, chosen -> onPlanChange(plan.copy(mealNote = chosen)) },
-    )
+    val fixed = isShortTerm || plan.scheduleMode == ScheduleMode.DAILY_FIXED
+    val doses = FormPresets.doses(safeUnit).asLabeledOptions()
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (fixed) {
+        EditableDropdownField(
+          "单次剂量", fixedDoseText, doses,
+          { fixedDoseText = it; onPlanChange(plan.copy(fixedDoseAmount = QuantityFormatter.parsePositive(it) ?: 0.0)) },
+          Modifier.weight(1f), safeUnit, isError = plan.fixedDoseAmount <= 0,
+        )
+      }
+      CompactDropdownField(
+        "服药说明", MedicationEnums.normalizeMealNote(plan.mealNote), MedicationEnums.MEAL_NOTES,
+        { _, value -> onPlanChange(plan.copy(mealNote = value)) }, Modifier.weight(1f),
+      )
+    }
 
-    // 3. 频次与剂量模式（仅长期用药提供等宽下拉切换）
+    // 3. 频次模式（仅长期用药提供等宽下拉切换）
     if (!isShortTerm) {
       val modeOptions =
         listOf(
-          ScheduleMode.DAILY_FIXED to "每日固定（默认）",
+          ScheduleMode.DAILY_FIXED to "每日固定",
           ScheduleMode.CYCLE_VARIABLE to "周期变频",
         )
       CompactDropdownField(
-        label = "频次与剂量模式",
-        selectedLabel = modeOptions.firstOrNull { it.first == plan.scheduleMode }?.second ?: "每日固定（默认）",
+        label = "频次模式",
+        selectedLabel = modeOptions.firstOrNull { it.first == plan.scheduleMode }?.second ?: "每日固定",
         options = modeOptions.map { it.second },
         onSelect = { idx, _ ->
           val mode = modeOptions[idx].first
@@ -331,32 +263,7 @@ fun MedicationScheduleEditorSection(
       )
     }
 
-    if (isShortTerm || plan.scheduleMode == ScheduleMode.DAILY_FIXED) {
-      OutlinedTextField(
-        value = fixedDoseText,
-        onValueChange = { raw ->
-          val cleaned = filterDecimalInput(raw)
-          fixedDoseText = cleaned
-          QuantityFormatter.parsePositive(cleaned)?.let { parsed ->
-            onPlanChange(plan.copy(fixedDoseAmount = parsed))
-          }
-        },
-        label = { Text("单次剂量（支持小数）") },
-        suffix = { Text(safeUnit, color = MedTextSecondary) },
-        isError = fixedDoseText.isNotEmpty() && QuantityFormatter.parsePositive(fixedDoseText) == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-      FractionQuickChips(
-        currentText = fixedDoseText,
-        onSelect = { selected ->
-          fixedDoseText = selected
-          QuantityFormatter.parsePositive(selected)?.let { parsed ->
-            onPlanChange(plan.copy(fixedDoseAmount = parsed))
-          }
-        },
-      )
+    if (fixed) {
       Surface(
         shape = RoundedCornerShape(12.dp),
         color = MedGreenSoft,
@@ -385,95 +292,38 @@ fun MedicationScheduleEditorSection(
       )
 
       val cycleOptions = listOf(CycleUnit.WEEK, CycleUnit.MONTH, CycleUnit.YEAR)
-      CompactDropdownField(
-        label = "周期单位",
-        selectedLabel = CycleUnit.labelOf(plan.cycleUnit),
-        options = cycleOptions.map { CycleUnit.labelOf(it) },
-        onSelect = { idx, _ ->
-          val unitCode = cycleOptions[idx]
-          val nextLen = CycleUnit.lengthOf(unitCode)
-          val nextN = plan.specialDaysCount.coerceIn(1, nextLen)
-          val auto = ScheduleDoseResolver.computeAutoEvenOffsets(nextLen, nextN)
-          specialCountText = nextN.toString()
-          yearManualText = auto.sorted().joinToString(",") { (it + 1).toString() }
-          onPlanChange(
-            plan.copy(
-              cycleUnit = unitCode,
-              specialDaysCount = nextN,
-              manualSpecialOffsets = auto,
-            )
-          )
-        },
-      )
-
-      OutlinedTextField(
-        value = specialCountText,
-        onValueChange = { raw ->
-          val digits = raw.filter(Char::isDigit).take(3)
-          specialCountText = digits
-          val parsed = digits.toIntOrNull()?.coerceIn(1, cycleLen)
-          if (parsed != null) {
-            val auto = ScheduleDoseResolver.computeAutoEvenOffsets(cycleLen, parsed)
-            onPlanChange(
-              plan.copy(
-                specialDaysCount = parsed,
-                manualSpecialOffsets =
-                  if (plan.distributionMode == DistributionMode.AUTO_EVEN) auto
-                  else plan.manualSpecialOffsets,
-              )
-            )
-          }
-        },
-        label = { Text("每周期特殊服药天数 N（1..$cycleLen）") },
-        suffix = { Text("天", color = MedTextSecondary) },
-        isError = specialCountText.toIntOrNull()?.let { it !in 1..cycleLen } ?: true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-
-      OutlinedTextField(
-        value = specialDoseText,
-        onValueChange = { raw ->
-          val cleaned = filterDecimalInput(raw)
-          specialDoseText = cleaned
-          QuantityFormatter.parsePositive(cleaned)?.let { v ->
-            onPlanChange(plan.copy(specialDoseAmount = v))
-          }
-        },
-        label = { Text("特殊日单次剂量（必须 > 0）") },
-        suffix = { Text(safeUnit, color = MedTextSecondary) },
-        isError = specialDoseText.isNotEmpty() && QuantityFormatter.parsePositive(specialDoseText) == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-      FractionQuickChips(
-        currentText = specialDoseText,
-        onSelect = { sel ->
-          specialDoseText = sel
-          QuantityFormatter.parsePositive(sel)?.let { v ->
-            onPlanChange(plan.copy(specialDoseAmount = v))
-          }
-        },
-      )
-
-      OutlinedTextField(
-        value = regularDoseText,
-        onValueChange = { raw ->
-          val cleaned = filterDecimalInput(raw)
-          regularDoseText = cleaned
-          QuantityFormatter.parseNonNegative(cleaned)?.let { v ->
-            onPlanChange(plan.copy(regularDoseAmount = v))
-          }
-        },
-        label = { Text("其余常规日单次剂量（填 0 表示停药）") },
-        suffix = { Text(safeUnit, color = MedTextSecondary) },
-        isError = regularDoseText.isNotEmpty() && QuantityFormatter.parseNonNegative(regularDoseText) == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CompactDropdownField(
+          "周期单位", CycleUnit.labelOf(plan.cycleUnit), cycleOptions.map(CycleUnit::labelOf),
+          { i, _ ->
+            val nextUnit = cycleOptions[i]
+            val length = CycleUnit.lengthOf(nextUnit)
+            val count = plan.specialDaysCount.coerceAtMost(length)
+            val offsets = ScheduleDoseResolver.computeAutoEvenOffsets(length, count)
+            onPlanChange(plan.copy(cycleUnit = nextUnit, specialDaysCount = count, manualSpecialOffsets = offsets))
+          }, Modifier.weight(1f),
+        )
+        CompactDropdownField(
+          "特殊天数", "${plan.specialDaysCount} 天", (1..cycleLen).map { "$it 天" },
+          { i, _ ->
+            val offsets = ScheduleDoseResolver.computeAutoEvenOffsets(cycleLen, i + 1)
+            yearManualText = offsets.sorted().joinToString(",") { (it + 1).toString() }
+            onPlanChange(plan.copy(specialDaysCount = i + 1, manualSpecialOffsets = offsets))
+          }, Modifier.weight(1f),
+        )
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        EditableDropdownField(
+          "特殊日剂量", specialDoseText, doses,
+          { specialDoseText = it; onPlanChange(plan.copy(specialDoseAmount = QuantityFormatter.parsePositive(it) ?: 0.0)) },
+          Modifier.weight(1f), safeUnit, isError = plan.specialDoseAmount <= 0,
+        )
+        EditableDropdownField(
+          "常规日剂量", regularDoseText, listOf(DropdownOption("0 停药", "0")) + doses,
+          { regularDoseText = it; onPlanChange(plan.copy(regularDoseAmount = QuantityFormatter.parseNonNegative(it) ?: -1.0)) },
+          Modifier.weight(1f), safeUnit, isError = plan.regularDoseAmount < 0,
+        )
+      }
 
       val distOptions =
         listOf(
@@ -481,7 +331,7 @@ fun MedicationScheduleEditorSection(
           DistributionMode.MANUAL to "手动微调",
         )
       CompactDropdownField(
-        label = "特殊日分布方式",
+        label = "分布方式",
         selectedLabel = distOptions.firstOrNull { it.first == plan.distributionMode }?.second ?: "自动均匀分布",
         options = distOptions.map { it.second },
         onSelect = { idx, _ ->
@@ -526,7 +376,6 @@ fun MedicationScheduleEditorSection(
                         plan.manualSpecialOffsets + offset
                       }
                     onPlanChange(plan.copy(manualSpecialOffsets = next, specialDaysCount = next.size))
-                    specialCountText = next.size.toString()
                   },
                   shape = RoundedCornerShape(10.dp),
                   color = if (sel) MedRedSoft else MedSurfaceMuted,
@@ -561,7 +410,6 @@ fun MedicationScheduleEditorSection(
                             plan.manualSpecialOffsets + off
                           }
                         onPlanChange(plan.copy(manualSpecialOffsets = next, specialDaysCount = next.size))
-                        specialCountText = next.size.toString()
                       },
                       shape = RoundedCornerShape(8.dp),
                       color = if (sel) MedRed else MedSurfaceMuted,
@@ -596,7 +444,6 @@ fun MedicationScheduleEditorSection(
                     .toSet()
                 if (parsed.isNotEmpty()) {
                   onPlanChange(plan.copy(manualSpecialOffsets = parsed, specialDaysCount = parsed.size))
-                  specialCountText = parsed.size.toString()
                 }
               },
               label = { Text("周期内第几天（1..365，逗号分隔）") },
@@ -699,18 +546,7 @@ fun MedicationScheduleEditorSection(
               tint = if (plan.overdueAlarmEnabled) MedRed else MedTextSecondary,
               modifier = Modifier.size(20.dp),
             )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-              Text(
-                text = "最晚时间未服响铃（强提醒）",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = MedTextPrimary,
-              )
-              Text(
-                text = "超时未打卡将持续响铃震动，手动确认才停",
-                style = MaterialTheme.typography.labelSmall,
-                color = MedTextSecondary,
-              )
-            }
+            Text("最晚未服强提醒", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
           }
           Switch(
             checked = plan.overdueAlarmEnabled,
@@ -727,102 +563,36 @@ fun MedicationScheduleEditorSection(
         }
 
         if (plan.overdueAlarmEnabled) {
-          val sortedTimes = plan.timesOfDay.sorted()
-          val singleTime = sortedTimes.size == 1
-
-          if (singleTime) {
-            val overdueModeOptions =
-              listOf(
-                OverdueMode.GRACE_MINUTES to "按宽限时长",
-                OverdueMode.CUSTOM_TIME to "自定义最晚时间",
-              )
+          val single = plan.timesOfDay.singleOrNull()
+          val custom = single != null && plan.overdueMode == OverdueMode.CUSTOM_TIME
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val modes = if (single == null) listOf("宽限时长") else listOf("宽限时长", "最晚时间")
             CompactDropdownField(
-              label = "响铃触发方式",
-              selectedLabel = overdueModeOptions.firstOrNull { it.first == plan.overdueMode }?.second ?: "按宽限时长",
-              options = overdueModeOptions.map { it.second },
-              onSelect = { idx, _ ->
-                val mode = overdueModeOptions[idx].first
-                if (plan.overdueMode != mode) {
-                  val defaultCustom =
-                    plan.overdueCustomTime.takeIf {
-                      ScheduleDoseResolver.isValidCustomOverdueTime(sortedTimes.first(), it)
-                    }
-                      ?: ScheduleDoseResolver.computeOverdueTimeOfDay(
-                        sortedTimes.first(),
-                        OverdueMode.GRACE_MINUTES,
-                        plan.overdueGraceMinutes,
-                        "",
-                        1,
-                      ).first
-                  onPlanChange(plan.copy(overdueMode = mode, overdueCustomTime = defaultCustom))
-                }
-              },
+              "触发方式", modes[if (custom) 1 else 0], modes,
+              { i, _ ->
+                if (i == 0) onPlanChange(plan.copy(overdueMode = OverdueMode.GRACE_MINUTES))
+                else showCustomOverdueWheel = true
+              }, Modifier.weight(1f),
             )
-          }
-
-          if (singleTime && plan.overdueMode == OverdueMode.CUSTOM_TIME) {
-            val baseTime = sortedTimes.first()
-            val effectiveCustom =
-              plan.overdueCustomTime.ifBlank {
-                ScheduleDoseResolver.computeOverdueTimeOfDay(
-                  baseTime,
-                  OverdueMode.GRACE_MINUTES,
-                  plan.overdueGraceMinutes,
-                  "",
-                  1,
-                ).first
-              }
-            val customValid = ScheduleDoseResolver.isValidCustomOverdueTime(baseTime, effectiveCustom)
-            DatePickerTriggerField(
-              label = "具体最晚响铃时间（需晚于 $baseTime）",
-              value = effectiveCustom,
-              onClick = { showCustomOverdueWheel = true },
-              modifier = Modifier.testTag("overdue_custom_time_button"),
-            )
-            if (!customValid) {
-              Text(
-                text = "最晚响铃时间必须严格晚于提醒时间 $baseTime",
-                style = MaterialTheme.typography.labelSmall,
-                color = MedRed,
+            if (custom) {
+              val choices = (MedicationEnums.TIME_PRESETS + listOf("21:00", "23:00", plan.overdueCustomTime))
+                .distinct().filter { ScheduleDoseResolver.isValidCustomOverdueTime(single, it) }.sorted()
+              CompactDropdownField(
+                "最晚时间", plan.overdueCustomTime, choices + "自定义时间",
+                { index, time ->
+                  if (index == choices.size) showCustomOverdueWheel = true
+                  else onPlanChange(plan.copy(overdueCustomTime = time))
+                }, Modifier.weight(1f).testTag("overdue_custom_time_button"),
               )
+            } else {
+              val minutes = MedicationEnums.OVERDUE_GRACE_PRESETS
+              CompactDropdownField("宽限时长", "${plan.overdueGraceMinutes} 分钟", minutes.map { "$it 分钟" },
+                { i, _ -> onPlanChange(plan.copy(overdueGraceMinutes = minutes[i], overdueMode = OverdueMode.GRACE_MINUTES)) },
+                Modifier.weight(1f))
             }
-          } else {
-            val gracePresets = MedicationEnums.OVERDUE_GRACE_PRESETS
-            val graceLabels = gracePresets.map { "$it 分钟" }
-            val currentGraceLabel =
-              if (plan.overdueGraceMinutes in gracePresets) "${plan.overdueGraceMinutes} 分钟"
-              else "${plan.overdueGraceMinutes} 分钟"
-            CompactDropdownField(
-              label = "最晚响铃宽限时长",
-              selectedLabel = currentGraceLabel,
-              options = graceLabels,
-              onSelect = { idx, _ ->
-                onPlanChange(
-                  plan.copy(
-                    overdueGraceMinutes = gracePresets[idx],
-                    overdueMode = OverdueMode.GRACE_MINUTES,
-                  )
-                )
-              },
-            )
-
-            val previewPairs =
-              sortedTimes.joinToString(" · ") { t ->
-                val (deadline, carry) =
-                  ScheduleDoseResolver.computeOverdueTimeOfDay(
-                    reminderTime = t,
-                    overdueMode = OverdueMode.GRACE_MINUTES,
-                    graceMinutes = plan.overdueGraceMinutes,
-                    customOverdueTime = "",
-                    dailyTimeCount = sortedTimes.size,
-                  )
-                if (carry > 0) "$t→次日$deadline" else "$t→$deadline"
-              }
-            Text(
-              text = "最晚响铃预览：$previewPairs",
-              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-              color = MedAmberDark,
-            )
+          }
+          if (custom && !ScheduleDoseResolver.isValidCustomOverdueTime(single, plan.overdueCustomTime)) {
+            Text("最晚响铃时间必须晚于 $single", color = MedRed)
           }
         }
       }
@@ -968,68 +738,6 @@ fun MedicationScheduleEditorSection(
 private fun suggestNextTime(existing: List<String>): String {
   val candidates = listOf("08:00", "12:00", "18:00", "20:00", "22:00", "07:30", "14:00")
   return candidates.firstOrNull { it !in existing } ?: "12:00"
-}
-
-@Composable
-fun EditMedicationScheduleDialog(
-  medication: MedicationEntity,
-  existingSchedules: List<MedicationScheduleEntity>,
-  onDismiss: () -> Unit,
-  onSave: (MedicationSchedulePlan) -> Unit,
-) {
-  var plan by remember(medication.id, existingSchedules) {
-    val initial =
-      MedicationSchedulePlan.fromExistingSchedules(
-        schedules = existingSchedules,
-        fallbackDailyDosage = medication.dailyDosage,
-        fallbackMealNote = MedicationEnums.normalizeMealNote(medication.dosageNote),
-      )
-    mutableStateOf(initial.copy(mealNote = MedicationEnums.normalizeMealNote(initial.mealNote)))
-  }
-
-  val isValid = validateSchedulePlan(plan)
-
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = MedSurface,
-    shape = RoundedCornerShape(24.dp),
-    title = {
-      Column {
-        Text("编辑服药计划 · ${medication.shortName}", style = MaterialTheme.typography.titleMedium)
-        Text(
-          "修改仅影响今日未打卡及未来日期，历史依从记录完整保留",
-          style = MaterialTheme.typography.labelSmall,
-          color = MedTextSecondary,
-        )
-      }
-    },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        MedicationScheduleEditorSection(
-          plan = plan,
-          unit = medication.unit,
-          onPlanChange = { plan = it },
-          showCourseSwitcher = true,
-        )
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) { Text("取消", color = MedTextSecondary) }
-    },
-    confirmButton = {
-      Button(
-        enabled = isValid,
-        onClick = { onSave(plan) },
-        colors = ButtonDefaults.buttonColors(containerColor = MedRed),
-        modifier = Modifier.testTag("save_medication_schedule_button"),
-      ) {
-        Text("保存计划")
-      }
-    },
-  )
 }
 
 internal fun validateSchedulePlan(plan: MedicationSchedulePlan): Boolean {

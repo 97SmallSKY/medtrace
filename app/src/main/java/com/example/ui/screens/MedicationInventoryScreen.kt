@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -34,7 +33,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -56,15 +54,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.FormPresets
 import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationScheduleEntity
-import com.example.data.local.MedicationSchedulePlan
 import com.example.data.local.QuantityFormatter
 import com.example.data.local.ScheduleDoseResolver
-import com.example.ui.components.FractionQuickChips
+import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.DropdownOption
+import com.example.ui.components.EditableDropdownField
+import com.example.ui.components.asLabeledOptions
+import com.example.ui.components.asOptions
 import com.example.ui.theme.MedBg
 import com.example.ui.theme.MedDivider
 import com.example.ui.theme.MedEmptySlot
@@ -98,7 +99,7 @@ fun MedicationInventoryScreen(
   onSelectMedication: (Long) -> Unit,
   onRestock: (MedicationEntity, Double, String?) -> Unit,
   onUpdateMedication: (MedicationEntity, String) -> Unit,
-  onUpdateSchedulePlan: (MedicationEntity, MedicationSchedulePlan) -> Unit,
+  onEditMedication: (MedicationEntity, Boolean) -> Unit,
   onSoftDeleteMedication: (MedicationEntity) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -114,7 +115,6 @@ fun MedicationInventoryScreen(
     }
 
   var editingField by remember { mutableStateOf<Pair<MedicationEntity, MedEditField>?>(null) }
-  var editingScheduleTarget by remember { mutableStateOf<MedicationEntity?>(null) }
   var restockTarget by remember { mutableStateOf<MedicationEntity?>(null) }
   var stopConfirmTarget by remember { mutableStateOf<MedicationEntity?>(null) }
 
@@ -213,7 +213,8 @@ fun MedicationInventoryScreen(
             onEditRemaining = { editingField = hero to MedEditField.REMAINING },
             onEditThreshold = { editingField = hero to MedEditField.THRESHOLD },
             onEditDailyDosage = { editingField = hero to MedEditField.DAILY_DOSAGE },
-            onEditSchedulePlan = { editingScheduleTarget = hero },
+            onEditSchedulePlan = { onEditMedication(hero, true) },
+            onEditMedication = { onEditMedication(hero, false) },
             onToggleReminder = { enabled ->
               onUpdateMedication(
                 hero.copy(reminderEnabled = enabled),
@@ -269,6 +270,11 @@ fun MedicationInventoryScreen(
     EditDecimalValueDialog(
       title = field.title,
       hint = field.hint,
+      options = when (field) {
+        MedEditField.REMAINING -> FormPresets.remaining(med.packSize)
+        MedEditField.THRESHOLD -> FormPresets.thresholds(med.dailyDosage)
+        MedEditField.DAILY_DOSAGE -> FormPresets.doses(med.unit)
+      }.asLabeledOptions(),
       initialValue =
         when (field) {
           MedEditField.REMAINING -> med.remainingCount
@@ -287,19 +293,6 @@ fun MedicationInventoryScreen(
           }
         onUpdateMedication(updated, "已更新${field.title.removePrefix("修改")}")
         editingField = null
-      },
-    )
-  }
-
-  editingScheduleTarget?.let { med ->
-    val existing = remember(schedules, med.id) { schedules.filter { it.medicationId == med.id } }
-    EditMedicationScheduleDialog(
-      medication = med,
-      existingSchedules = existing,
-      onDismiss = { editingScheduleTarget = null },
-      onSave = { plan ->
-        onUpdateSchedulePlan(med, plan)
-        editingScheduleTarget = null
       },
     )
   }
@@ -356,6 +349,7 @@ private fun FeaturedMedicationCard(
   onEditThreshold: () -> Unit,
   onEditDailyDosage: () -> Unit,
   onEditSchedulePlan: () -> Unit,
+  onEditMedication: () -> Unit,
   onToggleReminder: (Boolean) -> Unit,
   onRestockClick: () -> Unit,
   onStopClick: () -> Unit,
@@ -451,6 +445,9 @@ private fun FeaturedMedicationCard(
       }
 
       Column {
+        TextButton(onClick = onEditMedication, modifier = Modifier.testTag("inventory_edit_medication")) {
+          Text("编辑药品", color = MedRed)
+        }
         EditableDetailRow(
           label = stringResource(R.string.label_current_remaining),
           value = QuantityFormatter.formatWithUnit(medication.remainingCount, medication.unit),
@@ -754,6 +751,7 @@ private fun OtherMedicationCard(
 private fun EditDecimalValueDialog(
   title: String,
   hint: String,
+  options: List<DropdownOption>,
   initialValue: Double,
   unit: String,
   allowZero: Boolean,
@@ -772,16 +770,7 @@ private fun EditDecimalValueDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(hint, style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
-        OutlinedTextField(
-          value = text,
-          onValueChange = { text = filterDecimalInput(it) },
-          label = { Text("数量（$unit）") },
-          isError = text.isNotEmpty() && validValue == null,
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        FractionQuickChips(currentText = text, onSelect = { text = it })
+        EditableDropdownField("数量", text, options, { text = it }, suffix = unit, isError = validValue == null)
       }
     },
     dismissButton = {
@@ -830,66 +819,11 @@ private fun RestockDialog(
           color = MedTextSecondary,
         )
 
-        // Two-mode segmented switch: 按盒补药（默认） / 按片调整
-        Row(
-          modifier =
-            Modifier.fillMaxWidth()
-              .clip(RoundedCornerShape(12.dp))
-              .background(MedSurfaceMuted)
-              .padding(3.dp),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          listOf(true to "按盒补药", false to "按${medication.unit}调整").forEach { (isBox, label) ->
-            val selected = byBoxMode == isBox
-            Surface(
-              onClick = { byBoxMode = isBox },
-              shape = RoundedCornerShape(10.dp),
-              color = if (selected) MedSurface else Color.Transparent,
-              shadowElevation = if (selected) 1.dp else 0.dp,
-              modifier = Modifier.weight(1f),
-            ) {
-              Box(
-                modifier = Modifier.padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = label,
-                  style = MaterialTheme.typography.labelLarge,
-                  color = if (selected) MedRed else MedTextSecondary,
-                )
-              }
-            }
-          }
-        }
-
+        val modes = listOf("按盒补药", "按${medication.unit}调整")
+        CompactDropdownField("补货方式", modes[if (byBoxMode) 0 else 1], modes, { i, _ -> byBoxMode = i == 0 })
         if (byBoxMode) {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("1", "2", "3").forEach { n ->
-              val isSel = boxText == n
-              Surface(
-                onClick = { boxText = n },
-                shape = RoundedCornerShape(10.dp),
-                color = if (isSel) MedRedSoft else MedSurfaceMuted,
-                border = BorderStroke(1.dp, if (isSel) MedRed else MedDivider),
-              ) {
-                Text(
-                  text = "$n 盒",
-                  style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                  color = if (isSel) MedRed else MedTextPrimary,
-                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                )
-              }
-            }
-          }
-          OutlinedTextField(
-            value = boxText,
-            onValueChange = { boxText = filterDecimalInput(it) },
-            label = { Text("补货盒数") },
-            isError = boxText.isNotEmpty() && boxCount == null,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
+          EditableDropdownField("补货盒数", boxText, listOf("0.5", "1", "2", "3", "4", "5").asOptions(),
+            { boxText = it }, suffix = "盒", isError = boxCount == null)
           calculatedAdd?.let { total ->
             Surface(
               shape = RoundedCornerShape(10.dp),
@@ -905,16 +839,8 @@ private fun RestockDialog(
             }
           }
         } else {
-          OutlinedTextField(
-            value = pieceText,
-            onValueChange = { pieceText = filterDecimalInput(it) },
-            label = { Text("增加数量（${medication.unit}）") },
-            isError = pieceText.isNotEmpty() && pieceCount == null,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          FractionQuickChips(currentText = pieceText, onSelect = { pieceText = it })
+          EditableDropdownField("增加数量", pieceText, FormPresets.remaining(medication.packSize).asLabeledOptions(),
+            { pieceText = it }, suffix = medication.unit, isError = pieceCount == null)
         }
       }
     },

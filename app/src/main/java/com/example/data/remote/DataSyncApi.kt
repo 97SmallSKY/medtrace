@@ -1,116 +1,83 @@
 package com.example.data.remote
 
+import com.example.BuildConfig
 import com.example.data.config.UrlValidator
 import com.example.data.logging.DiagnosticLogger
-import com.example.data.logging.LogTag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 
-/**
- * 预留自建数据同步（REST API / 后端对接 PostgreSQL）数据结构与接口契约。
- * 当前版本实现 GET /health 连通性测试；全量拉推合并逻辑后续按该契约接入。
- */
-data class SyncCursor(
-  val cursorToken: String = "",
-  val updatedAtMillis: Long = 0L,
-)
-
-data class SyncPushPayload(
-  val installId: String,
-  val schemaVersion: Int,
-  val changedEntitiesJson: String,
-)
-
-data class SyncPullPayload(
-  val nextCursor: SyncCursor,
-  val changedEntitiesJson: String,
-  val hasMore: Boolean = false,
-)
-
-data class SyncReceipt(
-  val acceptedCount: Int,
-  val serverTimeMillis: Long,
-  val nextCursor: SyncCursor,
-)
+data class SyncReceipt(val revision: Long, val acceptedCount: Int, val serverTimeMillis: Long)
+data class SyncPullPayload(val revision: Long, val serverTimeMillis: Long, val archive: JSONObject?)
 
 interface DataSyncApi {
   suspend fun checkHealth(baseUrl: String, bearerToken: String): ConnectionTestResult
-
-  suspend fun pullChanges(
-    baseUrl: String,
-    bearerToken: String,
-    cursor: SyncCursor,
-  ): Result<SyncPullPayload>
-
-  suspend fun pushChanges(
-    baseUrl: String,
-    bearerToken: String,
-    payload: SyncPushPayload,
-  ): Result<SyncReceipt>
+  suspend fun pullChanges(baseUrl: String, bearerToken: String): Result<SyncPullPayload>
+  suspend fun pushChanges(baseUrl: String, bearerToken: String, archive: JSONObject): Result<SyncReceipt>
 }
 
-object SelfHostedDataSyncClient : DataSyncApi {
-  override suspend fun checkHealth(
+class SelfHostedDataSyncClient(private val client: okhttp3.OkHttpClient = MedTraceHttpClient.apiClient) : DataSyncApi {
+  private suspend fun <T> request(
     baseUrl: String,
     bearerToken: String,
-  ): ConnectionTestResult =
-    withContext(Dispatchers.IO) {
+    path: String,
+    archive: JSONObject? = null,
+    decode: (JSONObject) -> T,
+  ): Result<T> = withContext(Dispatchers.IO) {
+    runCatching {
       val cleanBase = UrlValidator.normalizeBaseUrl(baseUrl)
-      if (!UrlValidator.isValidHttpUrl(cleanBase)) {
-        return@withContext ConnectionTestResult.Error("请输入合法的 http:// 或 https:// 同步服务器地址")
+      require(UrlValidator.isValidHttpUrl(cleanBase)) { "请输入有效的同步服务器地址" }
+      val root = if (cleanBase.endsWith("/health", ignoreCase = true)) cleanBase.dropLast(7) else cleanBase
+      val url = "$root/$path".toHttpUrl().newBuilder()
+      if (path == "pull") url.addQueryParameter("installId", DiagnosticLogger.getInstallId())
+      val builder = Request.Builder().url(url.build()).header("Accept", "application/json")
+      if (bearerToken.isNotBlank()) builder.header("Authorization", "Bearer ${bearerToken.trim()}")
+      if (archive != null) {
+        val body = JSONObject()
+          .put("installId", DiagnosticLogger.getInstallId())
+          .put("appVersion", BuildConfig.VERSION_NAME)
+          .put("schemaVersion", 6)
+          .put("clientTimeMillis", System.currentTimeMillis())
+          .put("archive", archive)
+        builder.post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+      } else {
+        builder.get()
       }
-
-      val endpoint =
-        if (cleanBase.endsWith("/health", ignoreCase = true)) cleanBase else "$cleanBase/health"
-      val startMs = System.currentTimeMillis()
-      try {
-        val reqBuilder =
-          Request.Builder()
-            .url(endpoint)
-            .addHeader("Accept", "application/json")
-            .get()
-        if (bearerToken.isNotBlank()) {
-          reqBuilder.addHeader("Authorization", "Bearer ${bearerToken.trim()}")
+      client.newCall(builder.build()).execute().use { response ->
+        check(response.isSuccessful) {
+          if (response.code in listOf(401, 403)) "同步服务鉴权失败，请核对 Token（HTTP ${response.code}）"
+          else "同步服务返回 HTTP ${response.code}"
         }
-        MedTraceHttpClient.apiClient.newCall(reqBuilder.build()).execute().use { response ->
-          val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-          val bodyText = response.body?.string().orEmpty().trim()
-          when {
-            response.isSuccessful -> {
-              DiagnosticLogger.info(LogTag.SYNC, "Sync /health 连通正常: url=$endpoint, code=${response.code}, latency=${latency}ms")
-              ConnectionTestResult.Success("同步服务连通正常（HTTP ${response.code} · ${latency}ms）", latency)
-            }
-            response.code == 401 || response.code == 403 -> {
-              val msg = "同步服务鉴权失败（HTTP ${response.code}），请核对同步 Token"
-              DiagnosticLogger.warn(LogTag.SYNC, "Sync /health 鉴权失败: url=$endpoint, code=${response.code}")
-              ConnectionTestResult.Error(msg)
-            }
-            else -> {
-              val msg = "同步服务返回 HTTP ${response.code}：${bodyText.take(120).ifBlank { response.message }}"
-              DiagnosticLogger.warn(LogTag.SYNC, "Sync /health 响应异常: url=$endpoint, code=${response.code}, body=$bodyText")
-              ConnectionTestResult.Error(msg)
-            }
-          }
-        }
-      } catch (e: Exception) {
-        val msg = "同步服务网络错误：${e.javaClass.simpleName}: ${e.localizedMessage.orEmpty()}"
-        DiagnosticLogger.error(LogTag.SYNC, "Sync /health 请求异常: url=$endpoint", throwable = e)
-        ConnectionTestResult.Error(msg)
+        if (path == "health") return@use decode(JSONObject())
+        val data = JSONObject(response.body?.string().orEmpty())
+        check(data.getBoolean("ok")) { "同步服务未确认操作成功" }
+        decode(data)
       }
     }
+  }
 
-  override suspend fun pullChanges(
-    baseUrl: String,
-    bearerToken: String,
-    cursor: SyncCursor,
-  ): Result<SyncPullPayload> =
-    Result.failure(UnsupportedOperationException("自建同步拉取协议已预留，待后端 PG 接口上线后启用"))
+  override suspend fun checkHealth(baseUrl: String, bearerToken: String): ConnectionTestResult {
+    val start = System.currentTimeMillis()
+    return request(baseUrl, bearerToken, "health") {
+      val latency = System.currentTimeMillis() - start
+      ConnectionTestResult.Success("同步服务连通正常（${latency}ms）", latency)
+    }.getOrElse { ConnectionTestResult.Error(it.localizedMessage ?: "连接失败") }
+  }
 
-  override suspend fun pushChanges(
-    baseUrl: String,
-    bearerToken: String,
-    payload: SyncPushPayload,
-  ): Result<SyncReceipt> =
-    Result.failure(UnsupportedOperationException("自建同步推送协议已预留，待后端 PG 接口上线后启用"))
+  override suspend fun pullChanges(baseUrl: String, bearerToken: String) =
+    request(baseUrl, bearerToken, "pull") {
+      SyncPullPayload(
+        it.getLong("revision"), it.getLong("serverTimeMillis"),
+        if (it.getBoolean("hasSnapshot")) it.getJSONObject("archive") else null,
+      )
+    }
+
+  override suspend fun pushChanges(baseUrl: String, bearerToken: String, archive: JSONObject) =
+    request(baseUrl, bearerToken, "push", archive) {
+      SyncReceipt(it.getLong("revision"), it.getInt("acceptedCount"), it.getLong("serverTimeMillis"))
+    }
 }

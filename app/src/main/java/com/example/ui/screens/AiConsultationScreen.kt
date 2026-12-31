@@ -36,7 +36,6 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -198,9 +197,9 @@ fun AiConsultationScreen(
     ) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("AI 问诊", style = MaterialTheme.typography.headlineLarge, color = MedTextPrimary)
-        Surface(shape = RoundedCornerShape(8.dp), color = MedPurpleSoft) {
+        if (config.isAiConfigured) Surface(shape = RoundedCornerShape(8.dp), color = MedPurpleSoft) {
           Text(
-            text = if (config.isAiConfigured) config.aiModel else "未配置接口",
+            text = config.aiModel,
             style = MaterialTheme.typography.labelSmall,
             color = MedPurple,
             maxLines = 1,
@@ -515,7 +514,7 @@ fun AiConsultationScreen(
         }
       }
 
-      AiConsultMode.WEB_COPY -> {
+      AiConsultMode.WEB_AI -> {
         Column(
           modifier =
             Modifier.weight(1f)
@@ -669,7 +668,7 @@ fun AiConsultationScreen(
       dismissButton = {
         TextButton(onClick = {
           aiViewModel.dismissUnconfiguredDialog()
-          aiViewModel.setMode(AiConsultMode.WEB_COPY)
+          aiViewModel.setMode(AiConsultMode.WEB_AI)
         }) {
           Text("改用网页 AI", color = MedBlue)
         }

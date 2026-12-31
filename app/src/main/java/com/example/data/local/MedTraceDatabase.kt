@@ -138,16 +138,17 @@ abstract class MedTraceDatabase : RoomDatabase() {
     fun getInstance(context: Context): MedTraceDatabase =
       instance
         ?: synchronized(this) {
-          instance
-            ?: Room.databaseBuilder(
-                context.applicationContext,
-                MedTraceDatabase::class.java,
-                "medtrace.db",
-              )
+          instance ?: run {
+            DatabaseSafetyBackup.backupBeforeOpenIfVersionChanged(context.applicationContext)
+            Room.databaseBuilder(
+              context.applicationContext,
+              MedTraceDatabase::class.java,
+              "medtrace.db",
+            )
               .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
-              .fallbackToDestructiveMigration(dropAllTables = true)
               .build()
               .also { instance = it }
+          }
         }
   }
 }

@@ -48,7 +48,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,14 +73,17 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
+import com.example.data.local.FormPresets
 import com.example.data.local.MedStatus
+import com.example.data.local.MedicationEnums
 import com.example.data.local.QuantityFormatter
-import com.example.ui.DayStripItem
 import com.example.ui.TodayItem
 import com.example.ui.TodayTimeGroup
 import com.example.ui.TodayUiState
+import com.example.ui.components.CompactDropdownField
+import com.example.ui.components.EditableDropdownField
+import com.example.ui.components.asOptions
 import com.example.ui.theme.MedAmber
-import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBg
 import com.example.ui.theme.MedBlue
 import com.example.ui.theme.MedBlueSoft
@@ -95,7 +97,6 @@ import com.example.ui.theme.MedSurface
 import com.example.ui.theme.MedSurfaceMuted
 import com.example.ui.theme.MedTextPrimary
 import com.example.ui.theme.MedTextSecondary
-import com.example.ui.theme.MedTextTertiary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -738,6 +739,8 @@ private fun MedicationStatusDialog(
   }
   var note by remember { mutableStateOf(item.log.note) }
   var syncStock by remember { mutableStateOf(true) }
+  val needsTime = selectedStatus == MedStatus.TAKEN || selectedStatus == MedStatus.DELAYED
+  val normalizedTime = if (needsTime) normalizeTimeText(actualTime) else null
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -760,36 +763,13 @@ private fun MedicationStatusDialog(
           color = MedTextSecondary,
         )
 
-        StatusChoiceRow("已服（按时完成）", MedGreen, MedGreenSoft, selectedStatus == MedStatus.TAKEN) {
-          selectedStatus = MedStatus.TAKEN
+        CompactDropdownField("打卡状态", FormPresets.statuses[selectedStatus] ?: "待服", FormPresets.statuses.values.toList(),
+          { i, _ -> selectedStatus = FormPresets.statuses.keys.elementAt(i) })
+        if (needsTime) {
+          EditableDropdownField("实际服药时间", actualTime, MedicationEnums.TIME_PRESETS.asOptions(),
+            { actualTime = it }, isError = normalizedTime == null)
         }
-        StatusChoiceRow("推迟（稍后补服）", MedAmber, MedAmberSoft, selectedStatus == MedStatus.DELAYED) {
-          selectedStatus = MedStatus.DELAYED
-        }
-        StatusChoiceRow("跳过（本次不服）", MedTextSecondary, MedSurfaceMuted, selectedStatus == MedStatus.SKIPPED) {
-          selectedStatus = MedStatus.SKIPPED
-        }
-        StatusChoiceRow("漏服 / 未服", MedRed, MedRedSoft, selectedStatus == MedStatus.MISSED) {
-          selectedStatus = MedStatus.MISSED
-        }
-
-        if (selectedStatus == MedStatus.TAKEN || selectedStatus == MedStatus.DELAYED) {
-          OutlinedTextField(
-            value = actualTime,
-            onValueChange = { actualTime = it },
-            label = { Text("实际服药时间（HH:mm）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-
-        OutlinedTextField(
-          value = note,
-          onValueChange = { note = it },
-          label = { Text("备注（可选，如餐后补服）") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        EditableDropdownField("备注原因", note, FormPresets.logNotes.asOptions(), { note = it })
 
         // 历史补录/修改库存同步开关（防重复扣药）
         Surface(
@@ -828,7 +808,8 @@ private fun MedicationStatusDialog(
     },
     confirmButton = {
       Button(
-        onClick = { onSave(selectedStatus, actualTime.trim(), note.trim(), syncStock) },
+        enabled = selectedStatus != MedStatus.PENDING && (!needsTime || normalizedTime != null),
+        onClick = { onSave(selectedStatus, normalizedTime, note.trim(), syncStock) },
         colors = ButtonDefaults.buttonColors(containerColor = MedRed),
         modifier = Modifier.testTag("save_log_status_button"),
       ) {
@@ -836,32 +817,4 @@ private fun MedicationStatusDialog(
       }
     },
   )
-}
-
-@Composable
-private fun StatusChoiceRow(
-  label: String,
-  accent: Color,
-  bg: Color,
-  selected: Boolean,
-  onClick: () -> Unit,
-) {
-  Surface(
-    onClick = onClick,
-    shape = RoundedCornerShape(14.dp),
-    color = if (selected) bg else MedSurface,
-    border = BorderStroke(1.dp, if (selected) accent else MedDivider),
-    modifier = Modifier.fillMaxWidth().height(48.dp),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = MedTextPrimary)
-      if (selected) {
-        Icon(Icons.Rounded.Check, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-      }
-    }
-  }
 }

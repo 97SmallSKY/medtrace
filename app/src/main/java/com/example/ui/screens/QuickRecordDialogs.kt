@@ -9,10 +9,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -29,6 +28,14 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,39 +62,21 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.ui.platform.testTag
 import com.example.data.local.CheckupEnums
-import com.example.data.local.CourseType
-import com.example.data.local.DateUtils
-import com.example.data.local.DrugCatalogEntity
-import com.example.data.local.DrugSpecCodec
-import com.example.data.local.DrugSpecOption
+import com.example.data.local.FormPresets
 import com.example.data.local.HospitalHistoryEntity
 import com.example.data.local.LinkedMedIds
-import com.example.data.local.MedFormType
 import com.example.data.local.MedicalDepartments
 import com.example.data.local.MedicationEntity
-import com.example.data.local.MedicationEnums
-import com.example.data.local.MedicationSchedulePlan
-import com.example.data.local.QuantityFormatter
-import com.example.data.local.ScheduleDoseResolver
-import com.example.data.local.ScheduleMode
 import com.example.data.local.VitalEnums
 import com.example.data.local.VitalType
 import com.example.ui.components.CompactDropdownField
 import com.example.ui.components.DatePickerTriggerField
 import com.example.ui.components.DepartmentPickerField
-import com.example.ui.components.DrugCatalogSearchField
-import com.example.ui.components.EnumChipRow
-import com.example.ui.components.EnumChipsWithInput
-import com.example.ui.components.FractionQuickChips
+import com.example.ui.components.EditableDropdownField
 import com.example.ui.components.HospitalAutocompleteField
-import com.example.ui.components.WheelTimePickerDialog
+import com.example.ui.components.asOptions
 import com.example.ui.theme.MedBlue
-import com.example.ui.theme.MedBlueBg
 import com.example.ui.theme.MedDivider
 import com.example.ui.theme.MedGreenDark
 import com.example.ui.theme.MedGreenSoft
@@ -100,450 +90,6 @@ import com.example.util.AudioNotePlayer
 import com.example.util.AudioNoteRecorder
 import com.example.util.formatDurationSeconds
 import kotlinx.coroutines.delay
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AddMedicationDialog(
-  drugCatalog: List<DrugCatalogEntity>,
-  existingMedications: List<MedicationEntity>,
-  onDismiss: () -> Unit,
-  onSave: (
-    name: String,
-    spec: String,
-    remaining: Double,
-    packSize: Int,
-    lowThreshold: Double,
-    unit: String,
-    formType: String,
-    plan: MedicationSchedulePlan,
-  ) -> Unit,
-  onSaveOneTime: (
-    name: String,
-    spec: String,
-    unit: String,
-    formType: String,
-    doseAmount: Double,
-    takenTimeOfDay: String,
-    note: String,
-    linkedMedicationId: Long?,
-    syncStock: Boolean,
-  ) -> Unit,
-) {
-  var courseType by remember { mutableStateOf(CourseType.LONG_TERM) }
-  var name by remember { mutableStateOf("") }
-  var spec by remember { mutableStateOf("") }
-  var remaining by remember { mutableStateOf("14") }
-  var packSize by remember { mutableStateOf("14") }
-  var lowThreshold by remember { mutableStateOf("7") }
-  var formType by remember { mutableStateOf(MedFormType.TABLET) }
-  // 隐式计数单位：完全由剂型或药品词库自动决定，不再提供独立单位框
-  var implicitUnit by remember { mutableStateOf(MedicationEnums.defaultUnitFor(MedFormType.TABLET)) }
-
-  // 选中词库药品时自动锁定剂型并提供多规格下拉联动
-  var pickedCatalogName by remember { mutableStateOf<String?>(null) }
-  var specOptions by remember { mutableStateOf<List<DrugSpecOption>>(emptyList()) }
-  var selectedSpecOption by remember { mutableStateOf<DrugSpecOption?>(null) }
-
-  // 一次性服药字段
-  var oneTimeDoseText by remember { mutableStateOf("1") }
-  var oneTimeTakenTime by remember { mutableStateOf(DateUtils.formatTime(System.currentTimeMillis())) }
-  var oneTimeNote by remember { mutableStateOf("") }
-  var oneTimeSyncStock by remember { mutableStateOf(true) }
-  var showOneTimeWheel by remember { mutableStateOf(false) }
-
-  var schedulePlan by remember {
-    mutableStateOf(
-      MedicationSchedulePlan(
-        courseType = CourseType.LONG_TERM,
-        timesOfDay = listOf("08:00"),
-        mealNote = "饭后",
-        fixedDoseAmount = 1.0,
-        endDate = ScheduleDoseResolver.addDaysIso(DateUtils.todayIso(), 6),
-      )
-    )
-  }
-
-  val isFormLockedByCatalog = pickedCatalogName != null && pickedCatalogName == name.trim()
-  val matchedInventoryMed =
-    remember(name, existingMedications) {
-      val clean = name.trim()
-      if (clean.isEmpty()) null else existingMedications.firstOrNull { !it.isDeleted && it.name.equals(clean, ignoreCase = true) }
-    }
-
-  val parsedRemaining = QuantityFormatter.parseNonNegative(remaining)
-  val parsedThreshold = QuantityFormatter.parsePositive(lowThreshold)
-  val parsedPack = packSize.toIntOrNull()?.takeIf { it > 0 }
-  val parsedOneTimeDose = QuantityFormatter.parsePositive(oneTimeDoseText)
-
-  val effectivePlan =
-    remember(schedulePlan, courseType) {
-      schedulePlan.copy(
-        courseType = if (courseType == CourseType.SHORT_TERM) CourseType.SHORT_TERM else CourseType.LONG_TERM,
-        scheduleMode = if (courseType == CourseType.SHORT_TERM) ScheduleMode.DAILY_FIXED else schedulePlan.scheduleMode,
-        mealNote = MedicationEnums.normalizeMealNote(schedulePlan.mealNote),
-      )
-    }
-
-  val canSave =
-    when (courseType) {
-      CourseType.ONE_TIME -> name.isNotBlank() && parsedOneTimeDose != null && normalizeTimeText(oneTimeTakenTime) != null
-      CourseType.SHORT_TERM ->
-        name.isNotBlank() && parsedRemaining != null && parsedPack != null && validateSchedulePlan(effectivePlan)
-      else ->
-        name.isNotBlank() &&
-          parsedRemaining != null &&
-          parsedThreshold != null &&
-          parsedPack != null &&
-          validateSchedulePlan(effectivePlan)
-    }
-
-  val courseOptions =
-    listOf(
-      CourseType.ONE_TIME to "一次性（临时服药）",
-      CourseType.SHORT_TERM to "短期疗程（固定天数）",
-      CourseType.LONG_TERM to "长期用药（慢病规律服药）",
-    )
-
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = MedSurface,
-    shape = RoundedCornerShape(24.dp),
-    title = { Text("新增用药与服药计划", style = MaterialTheme.typography.titleMedium) },
-    text = {
-      Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        // 1. 用药疗程等宽下拉枚举（随主滚动区域一起滚动）
-        CompactDropdownField(
-          label = "用药疗程",
-          selectedLabel = courseOptions.firstOrNull { it.first == courseType }?.second ?: "长期用药（慢病规律服药）",
-          options = courseOptions.map { it.second },
-          onSelect = { idx, _ ->
-            val type = courseOptions[idx].first
-            courseType = type
-            if (type == CourseType.SHORT_TERM && schedulePlan.endDate.isBlank()) {
-              schedulePlan =
-                schedulePlan.copy(
-                  courseType = CourseType.SHORT_TERM,
-                  scheduleMode = ScheduleMode.DAILY_FIXED,
-                  endDate = ScheduleDoseResolver.addDaysIso(schedulePlan.startDate.ifBlank { DateUtils.todayIso() }, 6),
-                )
-            } else if (type == CourseType.LONG_TERM) {
-              schedulePlan = schedulePlan.copy(courseType = CourseType.LONG_TERM)
-            }
-          },
-          modifier = Modifier.testTag("course_type_dropdown"),
-        )
-
-        // 2. 药品名称（拼音/商品名联想搜索）
-        DrugCatalogSearchField(
-          query = name,
-          onQueryChange = { newText ->
-            name = newText
-            if (pickedCatalogName != null && newText.trim() != pickedCatalogName) {
-              pickedCatalogName = null
-              specOptions = emptyList()
-              selectedSpecOption = null
-            }
-          },
-          catalog = drugCatalog,
-          onPickDrug = { drug ->
-            name = drug.genericName
-            pickedCatalogName = drug.genericName
-            val resolvedForm = MedicationEnums.findForm(drug.formType).storedType
-            formType = resolvedForm
-            implicitUnit =
-              drug.unit.trim().takeIf { it.isNotBlank() && it in MedicationEnums.allowedUnitsFor(resolvedForm) }
-                ?: MedicationEnums.defaultUnitFor(resolvedForm)
-            val parsedSpecs = DrugSpecCodec.parse(drug.specsSpecPackList, drug.specification, drug.packSize)
-            specOptions = parsedSpecs
-            val firstSpec = parsedSpecs.firstOrNull() ?: DrugSpecOption(drug.specification, drug.packSize)
-            selectedSpecOption = firstSpec
-            spec = firstSpec.spec
-            packSize = firstSpec.packSize.toString()
-            remaining = firstSpec.packSize.toString()
-            lowThreshold = (firstSpec.packSize / 2).coerceAtLeast(3).toString()
-            val initDose = drug.defaultDailyDosage.coerceIn(0.25, 4.0)
-            oneTimeDoseText = QuantityFormatter.format(initDose)
-            schedulePlan =
-              schedulePlan.copy(
-                fixedDoseAmount = initDose,
-                mealNote = MedicationEnums.normalizeMealNote(drug.defaultMealNote),
-              )
-          },
-        )
-
-        // 3. 药品剂型紧凑下拉框（切换剂型自动联动隐式单位并清理旧默认规格）
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          CompactDropdownField(
-            label = if (isFormLockedByCatalog) "药品剂型（词库已锁定）" else "药品剂型",
-            selectedLabel = MedicationEnums.labelFor(formType),
-            options = MedicationEnums.FORMS.map { it.label },
-            locked = isFormLockedByCatalog,
-            onSelect = { idx, _ ->
-              val chosen = MedicationEnums.FORMS[idx]
-              if (chosen.storedType != formType) {
-                formType = chosen.storedType
-                implicitUnit = MedicationEnums.defaultUnitFor(chosen.storedType)
-                // 切换剂型时清理不匹配的旧规格残留
-                spec = ""
-                specOptions = emptyList()
-                selectedSpecOption = null
-              }
-            },
-            modifier = Modifier.weight(1f),
-          )
-          if (isFormLockedByCatalog) {
-            TextButton(onClick = { pickedCatalogName = null }) {
-              Text("解锁", style = MaterialTheme.typography.labelMedium, color = MedBlue)
-            }
-          }
-        }
-
-        // 4. 规格字段独占一行（多规格药品自动展示等宽下拉框；否则按剂型显示动态占位提示）
-        if (specOptions.size > 1) {
-          val activeOpt = selectedSpecOption ?: specOptions.first()
-          CompactDropdownField(
-            label = "规格（${specOptions.size}种官方规格）",
-            selectedLabel = activeOpt.displayLabel(implicitUnit),
-            options = specOptions.map { it.displayLabel(implicitUnit) },
-            onSelect = { idx, _ ->
-              val chosen = specOptions[idx]
-              selectedSpecOption = chosen
-              spec = chosen.spec
-              packSize = chosen.packSize.toString()
-              remaining = chosen.packSize.toString()
-              lowThreshold = (chosen.packSize / 2).coerceAtLeast(3).toString()
-            },
-          )
-        } else {
-          OutlinedTextField(
-            value = spec,
-            onValueChange = { spec = it },
-            label = { Text("规格（选填）") },
-            placeholder = { Text(MedicationEnums.specPlaceholderFor(formType)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-
-        // 5. 按疗程类型动态展示下方表单（所有数量输入框内置隐式单位后缀）
-        when (courseType) {
-          CourseType.ONE_TIME -> {
-            Surface(
-              shape = RoundedCornerShape(12.dp),
-              color = MedBlueBg,
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Text(
-                text = "一次性临时服药仅记录本次已服明细，写入今日与时间线，不生成定时闹钟",
-                style = MaterialTheme.typography.labelSmall,
-                color = MedBlue,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-              )
-            }
-
-            OutlinedTextField(
-              value = oneTimeDoseText,
-              onValueChange = { oneTimeDoseText = filterDecimalInput(it) },
-              label = { Text("单次剂量") },
-              suffix = { Text(implicitUnit, color = MedTextSecondary) },
-              isError = oneTimeDoseText.isNotEmpty() && parsedOneTimeDose == null,
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
-            )
-            FractionQuickChips(
-              currentText = oneTimeDoseText,
-              onSelect = { oneTimeDoseText = it },
-            )
-
-            DatePickerTriggerField(
-              label = "服药时间（今日）",
-              value = oneTimeTakenTime,
-              onClick = { showOneTimeWheel = true },
-              modifier = Modifier.testTag("onetime_taken_time_button"),
-            )
-
-            OutlinedTextField(
-              value = oneTimeNote,
-              onValueChange = { oneTimeNote = it },
-              label = { Text("备注（选填）") },
-              placeholder = { Text("如：发热 38.5℃ 临时退烧") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
-            )
-
-            if (matchedInventoryMed != null) {
-              Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MedGreenSoft,
-                border = BorderStroke(1.dp, MedGreenDark.copy(alpha = 0.25f)),
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Checkbox(
-                    checked = oneTimeSyncStock,
-                    onCheckedChange = { oneTimeSyncStock = it },
-                    colors = CheckboxDefaults.colors(checkedColor = MedGreenDark),
-                  )
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = "同步扣减库存",
-                      style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                      color = MedGreenDark,
-                    )
-                    Text(
-                      text = "已匹配药箱「${matchedInventoryMed.name}」，当前余量 ${QuantityFormatter.formatWithUnit(matchedInventoryMed.remainingCount, matchedInventoryMed.unit)}",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MedTextSecondary,
-                    )
-                  }
-                }
-              }
-            }
-          }
-
-          CourseType.SHORT_TERM -> {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              OutlinedTextField(
-                value = remaining,
-                onValueChange = { remaining = filterDecimalInput(it) },
-                label = { Text("当前余量") },
-                suffix = { Text(implicitUnit, color = MedTextSecondary) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-              )
-              OutlinedTextField(
-                value = packSize,
-                onValueChange = { packSize = it.filter(Char::isDigit) },
-                label = { Text("每盒数量") },
-                suffix = { Text(implicitUnit, color = MedTextSecondary) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-              )
-            }
-
-            MedicationScheduleEditorSection(
-              plan = effectivePlan,
-              unit = implicitUnit,
-              onPlanChange = { schedulePlan = it },
-              showCourseSwitcher = false,
-            )
-          }
-
-          else -> {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              OutlinedTextField(
-                value = remaining,
-                onValueChange = { remaining = filterDecimalInput(it) },
-                label = { Text("当前余量") },
-                suffix = { Text(implicitUnit, color = MedTextSecondary) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-              )
-              OutlinedTextField(
-                value = packSize,
-                onValueChange = { packSize = it.filter(Char::isDigit) },
-                label = { Text("每盒数量") },
-                suffix = { Text(implicitUnit, color = MedTextSecondary) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-              )
-            }
-
-            OutlinedTextField(
-              value = lowThreshold,
-              onValueChange = { lowThreshold = filterDecimalInput(it) },
-              label = { Text("低库存预警阈值") },
-              suffix = { Text(implicitUnit, color = MedTextSecondary) },
-              isError = lowThreshold.isNotEmpty() && parsedThreshold == null,
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
-            )
-
-            MedicationScheduleEditorSection(
-              plan = effectivePlan,
-              unit = implicitUnit,
-              onPlanChange = { schedulePlan = it },
-              showCourseSwitcher = false,
-            )
-          }
-        }
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) { Text("取消", color = MedTextSecondary) }
-    },
-    confirmButton = {
-      Button(
-        enabled = canSave,
-        onClick = {
-          if (courseType == CourseType.ONE_TIME) {
-            onSaveOneTime(
-              name.trim(),
-              spec.trim().ifBlank { "常规规格" },
-              implicitUnit,
-              formType,
-              parsedOneTimeDose ?: 1.0,
-              normalizeTimeText(oneTimeTakenTime) ?: DateUtils.formatTime(System.currentTimeMillis()),
-              oneTimeNote.trim(),
-              matchedInventoryMed?.id,
-              matchedInventoryMed != null && oneTimeSyncStock,
-            )
-          } else {
-            val safePack = parsedPack ?: 14
-            val safeThreshold =
-              if (courseType == CourseType.SHORT_TERM) {
-                (safePack / 3.0).coerceAtLeast(1.0)
-              } else {
-                parsedThreshold ?: 7.0
-              }
-            onSave(
-              name.trim(),
-              spec.trim().ifBlank { "常规规格" },
-              parsedRemaining ?: 0.0,
-              safePack,
-              safeThreshold,
-              implicitUnit,
-              formType,
-              effectivePlan,
-            )
-          }
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = MedRed),
-        modifier = Modifier.testTag("confirm_save_medication_button"),
-      ) {
-        Text(if (courseType == CourseType.ONE_TIME) "记录已服" else "保存")
-      }
-    },
-  )
-
-  if (showOneTimeWheel) {
-    WheelTimePickerDialog(
-      title = "选择本次服药时间",
-      initialTime = oneTimeTakenTime,
-      onDismiss = { showOneTimeWheel = false },
-      onConfirm = { picked ->
-        oneTimeTakenTime = picked
-        showOneTimeWheel = false
-      },
-    )
-  }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -652,14 +198,7 @@ fun DoctorOrderNoteDialog(
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )
-        OutlinedTextField(
-          value = title,
-          onValueChange = { title = it },
-          label = { Text("记录标题（必填）") },
-          placeholder = { Text("例如：调整降压与调脂方案") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        EditableDropdownField("医嘱标题", title, FormPresets.orderTitles.asOptions(), { title = it })
         HospitalAutocompleteField(
           value = hospital,
           onValueChange = { hospital = it },
@@ -680,37 +219,7 @@ fun DoctorOrderNoteDialog(
         )
 
         if (medications.isNotEmpty()) {
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-              text = "关联药品（可选，默认不选，支持多选）",
-              style = MaterialTheme.typography.labelMedium,
-              color = MedTextSecondary,
-            )
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              medications.forEach { med ->
-                val sel = med.id in selectedMedIds
-                val label = if (med.isDeleted) "${med.shortName}（已停用）" else med.shortName
-                Surface(
-                  onClick = {
-                    selectedMedIds = if (sel) selectedMedIds - med.id else selectedMedIds + med.id
-                  },
-                  shape = RoundedCornerShape(10.dp),
-                  color = if (sel) MedRedSoft else MedSurfaceMuted,
-                  border = BorderStroke(1.dp, if (sel) MedRed else MedDivider),
-                ) {
-                  Text(
-                    text = if (sel) "✓ $label" else label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
-                    color = if (sel) MedRed else MedTextPrimary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                  )
-                }
-              }
-            }
-          }
+          LinkedMedicationDropdown(medications, selectedMedIds) { selectedMedIds = it }
         }
 
         // Native local audio recording card (AAC/m4a -> filesDir/audio_notes/)
@@ -907,13 +416,16 @@ fun DoctorOrderNoteDialog(
 @Composable
 fun AddCheckupDialog(
   hospitalHistory: List<HospitalHistoryEntity>,
+  initialDate: String,
   onDismiss: () -> Unit,
-  onSave: (title: String, hospital: String, location: String, time: String, leadMinutes: Int) -> Unit,
+  onSave: (title: String, hospital: String, location: String, date: String, time: String, leadMinutes: Int) -> Unit,
 ) {
   var title by remember { mutableStateOf("") }
   var hospital by remember { mutableStateOf(hospitalHistory.firstOrNull()?.name ?: "") }
   var location by remember { mutableStateOf("门诊楼 2 层检验科") }
+  var date by remember { mutableStateOf(initialDate) }
   var time by remember { mutableStateOf("08:30") }
+  val normalizedTime = normalizeTimeText(time)
   var leadMinutes by remember { mutableIntStateOf(60) }
 
   AlertDialog(
@@ -925,39 +437,16 @@ fun AddCheckupDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        EnumChipsWithInput(
-          label = "检查项目（必填，快捷选择或自定义）",
-          value = title,
-          onValueChange = { title = it },
-          options = CheckupEnums.PRESET_ITEMS,
-          placeholder = "例如：复查肝肾功能",
-        )
+        EditableDropdownField("检查项目", title, CheckupEnums.PRESET_ITEMS.asOptions(), { title = it })
         HospitalAutocompleteField(
           value = hospital,
           onValueChange = { hospital = it },
           hospitals = hospitalHistory,
         )
-        OutlinedTextField(
-          value = location,
-          onValueChange = { location = it },
-          label = { Text("科室 / 地点") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        EnumChipsWithInput(
-          label = "预约时间（HH:mm）",
-          value = time,
-          onValueChange = { time = it },
-          options = CheckupEnums.TIME_PRESETS,
-        )
-        Text("复查提前提醒时间", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
-        EnumChipRow(
-          options = CheckupEnums.LEAD_TIME_OPTIONS.map { it.first },
-          selected = CheckupEnums.leadLabel(leadMinutes),
-          onSelect = { picked ->
-            leadMinutes = CheckupEnums.LEAD_TIME_OPTIONS.firstOrNull { it.first == picked }?.second ?: 0
-          },
-        )
+        EditableDropdownField("科室 / 地点", location, FormPresets.locations.asOptions(), { location = it })
+        RecordDateTimeRow("预约日期", date, { date = it }, time, { time = it })
+        CompactDropdownField("提前提醒", CheckupEnums.leadLabel(leadMinutes), CheckupEnums.LEAD_TIME_OPTIONS.map { it.first },
+          { i, _ -> leadMinutes = CheckupEnums.LEAD_TIME_OPTIONS[i].second })
       }
     },
     dismissButton = {
@@ -965,9 +454,9 @@ fun AddCheckupDialog(
     },
     confirmButton = {
       Button(
-        enabled = title.isNotBlank(),
+        enabled = title.isNotBlank() && normalizedTime != null,
         onClick = {
-          onSave(title.trim(), hospital.trim(), location.trim(), time.trim().ifBlank { "08:30" }, leadMinutes)
+          onSave(title.trim(), hospital.trim(), location.trim(), date, normalizedTime!!, leadMinutes)
         },
         colors = ButtonDefaults.buttonColors(containerColor = MedRed),
       ) {
@@ -1005,32 +494,13 @@ fun AddVitalDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          listOf(true to "血压 (mmHg)", false to "血糖 (mmol/L)").forEach { (flag, label) ->
-            val sel = isBp == flag
-            Surface(
-              onClick = {
-                isBp = flag
-                primary = if (flag) "128" else "5.8"
-              },
-              shape = RoundedCornerShape(10.dp),
-              color = if (sel) MedRedSoft else MedSurfaceMuted,
-              border = BorderStroke(1.dp, if (sel) MedRed else MedDivider),
-              modifier = Modifier.weight(1f),
-            ) {
-              Row(
-                modifier = Modifier.padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.Center,
-              ) {
-                Text(
-                  label,
-                  style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
-                  color = if (sel) MedRed else MedTextPrimary,
-                )
-              }
-            }
+        val types = listOf("血压 (mmHg)", "血糖 (mmol/L)")
+        CompactDropdownField("体征类型", types[if (isBp) 0 else 1], types, { i, _ ->
+          if (isBp != (i == 0)) {
+            isBp = i == 0
+            primary = if (isBp) "128" else "5.8"
           }
-        }
+        })
         if (isBp) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
@@ -1068,12 +538,7 @@ fun AddVitalDialog(
             modifier = Modifier.fillMaxWidth(),
           )
         }
-        EnumChipsWithInput(
-          label = "测量场景（快捷选择或自定义）",
-          value = scene,
-          onValueChange = { scene = it },
-          options = VitalEnums.SCENES,
-        )
+        EditableDropdownField("测量场景", scene, VitalEnums.SCENES.asOptions(), { scene = it })
         OutlinedTextField(
           value = note,
           onValueChange = { note = it },
@@ -1177,4 +642,65 @@ internal fun filterDecimalInput(raw: String): String {
   val firstDot = cleaned.indexOf('.')
   return if (firstDot == -1) cleaned
   else cleaned.substring(0, firstDot + 1) + cleaned.substring(firstDot + 1).replace(".", "").take(2)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RecordDateTimeRow(
+  label: String,
+  date: String,
+  onDateChange: (String) -> Unit,
+  time: String,
+  onTimeChange: (String) -> Unit,
+) {
+  var showCalendar by remember { mutableStateOf(false) }
+  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    DatePickerTriggerField(label, date, { showCalendar = true }, Modifier.weight(1.2f))
+    EditableDropdownField("时间", time, CheckupEnums.TIME_PRESETS.asOptions(), onTimeChange,
+      Modifier.weight(1f), isError = normalizeTimeText(time) == null)
+  }
+  if (showCalendar) {
+    val state = rememberDatePickerState(initialSelectedDateMillis = isoToUtcPickerMillis(date))
+    DatePickerDialog(
+      onDismissRequest = { showCalendar = false },
+      confirmButton = {
+        TextButton(onClick = {
+          state.selectedDateMillis?.let { onDateChange(utcPickerMillisToIso(it)) }
+          showCalendar = false
+        }) { Text("确定") }
+      },
+      dismissButton = { TextButton(onClick = { showCalendar = false }) { Text("取消") } },
+    ) { DatePicker(state) }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LinkedMedicationDropdown(
+  medications: List<MedicationEntity>,
+  selectedIds: Set<Long>,
+  onChange: (Set<Long>) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  ExposedDropdownMenuBox(expanded, { expanded = it }) {
+    OutlinedTextField(
+      value = medications.filter { it.id in selectedIds }.joinToString("、") { it.shortName },
+      onValueChange = {},
+      label = { Text("关联药品（可多选）") },
+      readOnly = true,
+      singleLine = true,
+      trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+      modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+    )
+    ExposedDropdownMenu(expanded, { expanded = false }, modifier = Modifier.heightIn(max = 220.dp)) {
+      medications.forEach { med ->
+        val selected = med.id in selectedIds
+        DropdownMenuItem(
+          text = { Text(med.name + " " + med.specification + if (med.isDeleted) "（停用）" else "") },
+          leadingIcon = { Checkbox(selected, null) },
+          onClick = { onChange(if (selected) selectedIds - med.id else selectedIds + med.id) },
+        )
+      }
+    }
+  }
 }

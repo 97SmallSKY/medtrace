@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Activity
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -11,6 +12,8 @@ import com.example.auth.GoogleSignInResult
 import com.example.data.config.AppConfig
 import com.example.data.config.UrlValidator
 import com.example.data.config.WebAiTarget
+import com.example.data.local.CloudArchiveSyncManager
+import com.example.data.local.DatabaseSafetyBackup
 import com.example.data.logging.DiagnosticLogSnapshot
 import com.example.data.logging.DiagnosticLogUploader
 import com.example.data.logging.DiagnosticLogger
@@ -24,12 +27,16 @@ import com.example.data.remote.SelfHostedDataSyncClient
 import com.example.data.remote.ServerConnectionTester
 import com.example.reminder.ReminderScheduler
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 sealed interface TestBadgeState {
   data object Idle : TestBadgeState
@@ -64,6 +71,8 @@ data class SettingsUiState(
   val activeScheduledAlarmCount: Int = 0,
   val aiTestState: TestBadgeState = TestBadgeState.Idle,
   val imageTestState: TestBadgeState = TestBadgeState.Idle,
+  val backupState: TestBadgeState = TestBadgeState.Idle,
+  val localBackups: List<File> = emptyList(),
   val syncTestState: TestBadgeState = TestBadgeState.Idle,
   val logUploadState: TestBadgeState = TestBadgeState.Idle,
   val logSnapshot: DiagnosticLogSnapshot = DiagnosticLogSnapshot(),
@@ -78,6 +87,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   private val app = application as MedTraceApp
   private val configStore = app.container.configStore
   private val database = app.container.database
+  private val syncClient = SelfHostedDataSyncClient()
 
   private data class PermissionSnapshot(
     val hasNotification: Boolean,
@@ -90,6 +100,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val syncTest: TestBadgeState,
     val logUpload: TestBadgeState,
     val logSnapshot: DiagnosticLogSnapshot,
+    val backup: TestBadgeState,
+    val backups: List<File>,
   )
 
   private val _permissions =
@@ -104,6 +116,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   private val _alarmCount = MutableStateFlow(0)
   private val _aiTestState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _imageTestState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
+  private val _backupState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
+  private val _localBackups = MutableStateFlow<List<File>>(emptyList())
+  private var lastAutoPush = -30_000L
   private val _syncTestState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _logUploadState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
@@ -115,8 +130,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   val feedbackMessage: StateFlow<String?> = _feedbackMessage
 
   private val auxFlow =
-    combine(_syncTestState, _logUploadState, DiagnosticLogger.snapshotFlow) { syncTest, logUpload, logSnap ->
-      AuxSettingsState(syncTest, logUpload, logSnap)
+    combine(_syncTestState, _logUploadState, DiagnosticLogger.snapshotFlow, _backupState, _localBackups) {
+      syncTest, logUpload, logSnap, backup, backups ->
+      AuxSettingsState(syncTest, logUpload, logSnap, backup, backups)
     }
 
   val uiState: StateFlow<SettingsUiState> =
@@ -170,6 +186,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         aiTestState = aiTest,
         imageTestState = imgTest,
         syncTestState = aux.syncTest,
+        backupState = aux.backup,
+        localBackups = aux.backups,
         logUploadState = aux.logUpload,
         logSnapshot = aux.logSnapshot,
         fetchedModels = fetched,
@@ -185,6 +203,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       )
 
   init {
+    refreshLocalBackups()
     refreshPermissions()
     syncReminders(silent = true)
   }
@@ -324,6 +343,60 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
   // --- 自建数据同步配置（REST API / PG） ---
 
+  fun refreshLocalBackups() {
+    viewModelScope.launch(Dispatchers.IO) {
+      _localBackups.value = DatabaseSafetyBackup.listBackups(app)
+    }
+  }
+
+  private fun runBackup(action: suspend () -> String) {
+    if (_backupState.value == TestBadgeState.Testing) return
+    _backupState.value = TestBadgeState.Testing
+    viewModelScope.launch {
+      _backupState.value = runCatching { withContext(Dispatchers.IO) { action() } }.fold(
+        onSuccess = { TestBadgeState.Success(it) },
+        onFailure = {
+          if (it is CancellationException) throw it
+          TestBadgeState.Error(it.localizedMessage ?: "备份或恢复失败")
+        },
+      )
+      refreshLocalBackups()
+    }
+  }
+
+  private suspend fun push(config: AppConfig): String {
+    val archive = CloudArchiveSyncManager.exportArchiveJson(database)
+    if (archive.keys().asSequence().all { archive.getJSONArray(it).length() == 0 }) return "本地暂无记录，未上传"
+    val receipt = syncClient.pushChanges(config.syncBaseUrl, config.syncBearerToken, archive).getOrThrow()
+    return "云端已接收 ${receipt.acceptedCount} 条记录，版本 ${receipt.revision}"
+  }
+
+  fun pushCloudBackupManual() = runBackup { push(configStore.getCurrentConfig()) }
+
+  fun pullCloudBackupManual() = runBackup {
+    val config = configStore.getCurrentConfig()
+    val snapshot = syncClient.pullChanges(config.syncBaseUrl, config.syncBearerToken).getOrThrow()
+    val archive = snapshot.archive ?: return@runBackup "云端暂无备份，本地记录未变动"
+    val count = CloudArchiveSyncManager.mergeArchiveJsonNonDestructive(app, database, archive)
+    "已从云端版本 ${snapshot.revision} 合并 $count 条记录"
+  }
+
+  fun restoreLatestLocalDbBackup(backup: File? = null) = runBackup {
+    DatabaseSafetyBackup.restoreFromLatestBackup(app, database, backup).getOrThrow()
+  }
+
+  fun triggerForegroundCloudSync(fromImport: Boolean = false) {
+    viewModelScope.launch {
+      val config = configStore.getCurrentConfig()
+      if (!config.syncEnabled || !UrlValidator.isValidHttpUrl(config.syncBaseUrl) ||
+        !DiagnosticLogUploader.isNetworkConnected(app)) return@launch
+      val now = SystemClock.elapsedRealtime()
+      if (!fromImport && now - lastAutoPush < 30_000L) return@launch
+      lastAutoPush = now
+      runBackup { push(config) }
+    }
+  }
+
   fun saveSyncServerConfig(baseUrl: String, tokenInput: String?, enabled: Boolean) {
     val cleanUrl = UrlValidator.normalizeBaseUrl(baseUrl)
     if (cleanUrl.isNotEmpty() && !UrlValidator.isValidHttpUrl(cleanUrl)) {
@@ -342,7 +415,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch {
       configStore.updateSyncEnabled(enabled)
       DiagnosticLogger.info(LogTag.SYNC, "切换自建同步开关: enabled=$enabled")
-      _feedbackMessage.value = if (enabled) "已开启自建同步配置（待对接 PG 后端接口）" else "已关闭自建同步"
+      _feedbackMessage.value = if (enabled) "已开启前台自动备份" else "已关闭自建同步"
     }
   }
 
@@ -352,7 +425,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       val current = configStore.getCurrentConfig()
       val effectiveUrl = baseUrl.ifBlank { current.syncBaseUrl }
       val effectiveToken = tokenInput.ifBlank { current.syncBearerToken }
-      when (val result = SelfHostedDataSyncClient.checkHealth(effectiveUrl, effectiveToken)) {
+      when (val result = syncClient.checkHealth(effectiveUrl, effectiveToken)) {
         is ConnectionTestResult.Success -> _syncTestState.value = TestBadgeState.Success(result.message)
         is ConnectionTestResult.Error -> _syncTestState.value = TestBadgeState.Error(result.message)
       }
@@ -379,6 +452,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             "JSON 配置增量导入成功: sections=$sectionsText, fieldCount=${summary.updatedFieldCount}",
           )
           _feedbackMessage.value = "已增量合并 ${summary.updatedFieldCount} 项配置（$sectionsText）"
+          if ("自建同步" in summary.updatedSections && JSONObject(rawJson).optJSONObject("syncServer")?.optBoolean("enabled") == true) {
+            triggerForegroundCloudSync(fromImport = true)
+          }
           onSuccess()
         },
         onFailure = { err ->

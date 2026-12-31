@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 
 enum class AiConsultMode(val label: String) {
   SERVER_AI("自建服务器 AI"),
-  WEB_COPY("网页 AI 快捷复制"),
+  WEB_AI("网页 AI 快捷复制"),
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -31,7 +31,7 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
   private val app = application as MedTraceApp
   private val repository = app.container.repository
 
-  private val _mode = MutableStateFlow(AiConsultMode.SERVER_AI)
+  private val _mode = MutableStateFlow(AiConsultMode.WEB_AI)
   val mode: StateFlow<AiConsultMode> = _mode.asStateFlow()
 
   private val _selectedSessionId = MutableStateFlow<Long?>(null)
@@ -56,6 +56,18 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
 
   private val _showUnconfiguredDialog = MutableStateFlow(false)
   val showUnconfiguredDialog: StateFlow<Boolean> = _showUnconfiguredDialog.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      var configured = false
+      app.container.configStore.configFlow.collect { config ->
+        if (configured != config.isAiConfigured) {
+          configured = config.isAiConfigured
+          setMode(if (configured) AiConsultMode.SERVER_AI else AiConsultMode.WEB_AI)
+        }
+      }
+    }
+  }
 
   fun setMode(newMode: AiConsultMode) {
     _mode.value = newMode

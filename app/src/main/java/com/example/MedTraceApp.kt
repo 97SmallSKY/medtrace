@@ -5,6 +5,8 @@ import com.example.data.config.SecureConfigStore
 import com.example.data.local.MedTraceDatabase
 import com.example.data.local.MedTraceRepository
 import com.example.data.local.SeedDataManager
+import com.example.data.logging.DiagnosticLogger
+import com.example.data.logging.LogTag
 import com.example.reminder.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,11 +27,21 @@ class MedTraceApp : Application() {
 
   override fun onCreate() {
     super.onCreate()
+    DiagnosticLogger.init(applicationContext)
     container = AppContainer(this)
     ReminderScheduler.createNotificationChannel(applicationContext)
     appScope.launch {
-      SeedDataManager.seedIfFirstLaunch(applicationContext, container.database)
-      ReminderScheduler.scheduleAllActiveReminders(applicationContext, container.database)
+      try {
+        SeedDataManager.seedIfFirstLaunch(applicationContext, container.database)
+      } catch (e: Exception) {
+        DiagnosticLogger.error(LogTag.DB, "首次启动初始化示例数据库失败", throwable = e)
+      }
+      try {
+        val scheduled = ReminderScheduler.scheduleAllActiveReminders(applicationContext, container.database)
+        DiagnosticLogger.info(LogTag.NOTIFY, "启动时已同步本地定时提醒：$scheduled 项")
+      } catch (e: Exception) {
+        DiagnosticLogger.error(LogTag.NOTIFY, "启动时同步本地定时提醒失败", throwable = e)
+      }
     }
   }
 }

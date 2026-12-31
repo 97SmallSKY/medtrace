@@ -10,6 +10,7 @@ import com.example.data.local.AiMessageEntity
 import com.example.data.remote.AiChatClient
 import com.example.data.remote.ChatPayloadMessage
 import com.example.util.AssembledContext
+import com.example.util.TimelineContextBuilder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -91,6 +92,7 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
     question: String,
     config: AppConfig,
     assembledContext: AssembledContext,
+    promptTemplate: String,
     daysLimit: Int?,
   ) {
     val cleanQ = question.trim()
@@ -127,19 +129,13 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
           injectedContextSnapshot = if (isFirstTurn) assembledContext.markdown else "",
         )
 
-        // Build payload with chronological context as system prompt + prior messages
+        // Build payload with dynamically rendered prompt template ({{个人健康档案}} -> full archive)
+        val systemPrompt = TimelineContextBuilder.renderPrompt(promptTemplate, assembledContext)
         val payload = mutableListOf<ChatPayloadMessage>()
         payload.add(
           ChatPayloadMessage(
             role = "system",
-            content =
-              """
-              你是一位严谨、温和的家庭医生助手「私人医生 MedTrace AI」。
-              请基于以下按时间从早到晚（正序）排列的个人健康记录，结合患者问题给出条理清晰、通俗且可执行的健康分析与随访建议。
-              如果出现胸痛、严重呼吸困难、意识改变、持续高热等红旗警示症状，请明确提示立即线下急诊就医，并注明建议仅供参考，不替代医生面诊诊断。
-
-              ${assembledContext.markdown}
-              """.trimIndent(),
+            content = systemPrompt,
           )
         )
 

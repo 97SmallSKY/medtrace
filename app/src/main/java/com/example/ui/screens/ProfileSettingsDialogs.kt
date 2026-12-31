@@ -87,7 +87,7 @@ fun AiServerConfigDialog(
   onFetchModels: (baseUrl: String, tokenInput: String) -> Unit,
   onTest: (baseUrl: String, tokenInput: String, model: String) -> Unit,
   onDismiss: () -> Unit,
-  onSave: (baseUrl: String, tokenInput: String?, model: String) -> Unit,
+  onSave: (baseUrl: String, tokenInput: String?, model: String, provider: String?) -> Unit,
 ) {
   val initialPresetId =
     remember(config.aiBaseUrl) {
@@ -336,7 +336,7 @@ fun AiServerConfigDialog(
     confirmButton = {
       Button(
         onClick = {
-          onSave(baseUrl, tokenInput.takeIf { it.isNotBlank() }, model)
+          onSave(baseUrl, tokenInput.takeIf { it.isNotBlank() }, model, selectedPresetId)
           onDismiss()
         },
         colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),
@@ -515,60 +515,6 @@ fun WebAiTargetPickerDialog(
 }
 
 @Composable
-fun GoogleConfigDialog(
-  config: AppConfig,
-  onDismiss: () -> Unit,
-  onSave: (webClientId: String, authExchangeUrl: String) -> Unit,
-) {
-  var clientId by remember(config.googleWebClientId) { mutableStateOf(config.googleWebClientId) }
-  var exchangeUrl by remember(config.authExchangeUrl) { mutableStateOf(config.authExchangeUrl) }
-
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = MedSurface,
-    shape = RoundedCornerShape(24.dp),
-    title = { Text("Google 登录高级设置", style = MaterialTheme.typography.titleMedium) },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-          "应用已内置 Google 登录配置。仅在使用自建服务时修改，清空 Web Client ID 并保存可恢复默认值。",
-          style = MaterialTheme.typography.bodySmall,
-          color = MedTextSecondary,
-        )
-        OutlinedTextField(
-          value = clientId,
-          onValueChange = { clientId = it },
-          label = { Text("Web Client ID") },
-          placeholder = { Text("xxxx.apps.googleusercontent.com") },
-          modifier = Modifier.fillMaxWidth().testTag("google_client_id_input"),
-        )
-        OutlinedTextField(
-          value = exchangeUrl,
-          onValueChange = { exchangeUrl = it },
-          label = { Text("后端 Token 交换接口（预留可选）") },
-          placeholder = { Text("https://api.example.com/auth/google") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onSave(clientId, exchangeUrl)
-          onDismiss()
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),
-        modifier = Modifier.testTag("google_config_save_button"),
-      ) {
-        Text("保存")
-      }
-    },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = MedTextSecondary) } },
-  )
-}
-
-@Composable
 fun GithubRepoDialog(
   currentRepo: String,
   onDismiss: () -> Unit,
@@ -729,7 +675,7 @@ fun ReleaseUpdateDialog(
 }
 
 @Composable
-private fun TestStatusBanner(state: TestBadgeState) {
+internal fun TestStatusBanner(state: TestBadgeState) {
   when (state) {
     TestBadgeState.Idle -> Unit
     TestBadgeState.Testing -> {

@@ -7,6 +7,8 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,10 +72,12 @@ import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.DoctorOrderEntity
 import com.example.data.local.HospitalHistoryEntity
+import com.example.data.local.LinkedMedIds
 import com.example.data.local.MedStatus
 import com.example.data.local.MedicalDepartments
 import com.example.data.local.MedicalImageEntity
 import com.example.data.local.MedicalVisitEntity
+import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationLogEntity
 import com.example.data.local.QuantityFormatter
 import com.example.ui.components.DepartmentPickerField
@@ -297,10 +301,12 @@ fun VisitDetailDialog(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DoctorOrderDetailDialog(
   order: DoctorOrderEntity,
   hospitalHistory: List<HospitalHistoryEntity>,
+  allMedications: List<MedicationEntity>,
   isPlaying: Boolean,
   isTranscribing: Boolean = false,
   onTogglePlay: () -> Unit,
@@ -314,6 +320,9 @@ fun DoctorOrderDetailDialog(
   var detail by remember(order.id) { mutableStateOf(order.detail) }
   var transcript by remember(order.id, order.transcriptText) { mutableStateOf(order.transcriptText) }
   var hospital by remember(order.id) { mutableStateOf(order.hospital) }
+  var selectedMedIds by remember(order.id, order.linkedMedicationIds) {
+    mutableStateOf(LinkedMedIds.parse(order.linkedMedicationIds))
+  }
   val initialDept =
     if (order.department in MedicalDepartments.ALL) order.department else MedicalDepartments.CUSTOM
   var selectedDept by remember(order.id) { mutableStateOf(initialDept) }
@@ -358,6 +367,28 @@ fun DoctorOrderDetailDialog(
               style = MaterialTheme.typography.bodySmall,
               color = MedTextSecondary,
             )
+          }
+          val linkedMeds =
+            remember(order.linkedMedicationIds, allMedications) {
+              val idSet = LinkedMedIds.parse(order.linkedMedicationIds)
+              allMedications.filter { it.id in idSet }
+            }
+          if (linkedMeds.isNotEmpty()) {
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              linkedMeds.forEach { med ->
+                Surface(shape = RoundedCornerShape(8.dp), color = MedRedSoft) {
+                  Text(
+                    text = if (med.isDeleted) "药品：${med.shortName}（已停用）" else "药品：${med.shortName}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MedRed,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                  )
+                }
+              }
+            }
           }
           Surface(color = MedSurfaceMuted, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -457,6 +488,35 @@ fun DoctorOrderDetailDialog(
             minLines = 3,
             modifier = Modifier.fillMaxWidth(),
           )
+          if (allMedications.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text("关联药品（可选，支持多选）", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                allMedications.forEach { med ->
+                  val sel = med.id in selectedMedIds
+                  val label = if (med.isDeleted) "${med.shortName}（已停用）" else med.shortName
+                  Surface(
+                    onClick = {
+                      selectedMedIds = if (sel) selectedMedIds - med.id else selectedMedIds + med.id
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (sel) MedRedSoft else MedSurfaceMuted,
+                    border = BorderStroke(1.dp, if (sel) MedRed else MedDivider),
+                  ) {
+                    Text(
+                      text = if (sel) "✓ $label" else label,
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
+                      color = if (sel) MedRed else MedTextPrimary,
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                  }
+                }
+              }
+            }
+          }
           if (order.audioLocalPath != null || transcript.isNotBlank()) {
             OutlinedTextField(
               value = transcript,
@@ -481,6 +541,7 @@ fun DoctorOrderDetailDialog(
                 hospital = hospital.trim(),
                 department = resolvedDept,
                 transcriptText = transcript.trim(),
+                linkedMedicationIds = LinkedMedIds.format(selectedMedIds),
               )
             )
             editing = false
@@ -505,6 +566,7 @@ fun DoctorOrderDetailDialog(
           detail = order.detail
           transcript = order.transcriptText
           hospital = order.hospital
+          selectedMedIds = LinkedMedIds.parse(order.linkedMedicationIds)
           selectedDept = initialDept
           customDept = if (initialDept == MedicalDepartments.CUSTOM) order.department else ""
           editing = false

@@ -6,10 +6,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.local.AiProviderPresets
 import java.net.URI
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.secureSettingsDataStore by preferencesDataStore(name = "medtrace_secure_settings")
 
@@ -21,7 +23,13 @@ enum class WebAiTarget(val label: String, val url: String) {
   CUSTOM("自定义网址", ""),
 }
 
+data class ConfigImportSummary(
+  val updatedSections: List<String>,
+  val updatedFieldCount: Int,
+)
+
 data class AppConfig(
+  val aiProvider: String = "custom",
   val aiBaseUrl: String = "",
   val aiBearerToken: String = "",
   val aiModel: String = "gemini-4-carbon",
@@ -30,7 +38,13 @@ data class AppConfig(
   val imageBaseUrl: String = "",
   val imageBearerToken: String = "",
   val imageUploadField: String = "file",
-  val googleWebClientId: String = DEFAULT_GOOGLE_WEB_CLIENT_ID,
+  val syncBaseUrl: String = "",
+  val syncBearerToken: String = "",
+  val syncEnabled: Boolean = false,
+  val logUploadUrl: String = "",
+  val logBearerToken: String = "",
+  val logAutoSyncEnabled: Boolean = false,
+  val googleWebClientId: String = "",
   val authExchangeUrl: String = "",
   val googleDisplayName: String = "",
   val googleEmail: String = "",
@@ -43,12 +57,19 @@ data class AppConfig(
   val latestApkSize: Long = 0L,
   val latestReleaseNotes: String = "",
   val latestHtmlUrl: String = "",
+  val aiPromptTemplate: String = DEFAULT_AI_PROMPT_TEMPLATE,
 ) {
   val isAiConfigured: Boolean
     get() = aiBaseUrl.isNotBlank() && aiBearerToken.isNotBlank() && aiModel.isNotBlank()
 
   val isImageServerConfigured: Boolean
     get() = imageBaseUrl.isNotBlank()
+
+  val isSyncServerConfigured: Boolean
+    get() = syncBaseUrl.isNotBlank()
+
+  val isLogServerConfigured: Boolean
+    get() = logUploadUrl.isNotBlank()
 
   val resolvedWebAiUrl: String
     get() = if (webAiTarget == WebAiTarget.CUSTOM) customWebAiUrl else webAiTarget.url
@@ -60,9 +81,41 @@ data class AppConfig(
       } else webAiTarget.label
 
   companion object {
-    const val DEFAULT_GOOGLE_WEB_CLIENT_ID =
-      "417156948098-qtb4t7pnd7hbejjdqcp37t3dmrrckckg.apps.googleusercontent.com"
     const val DEFAULT_GITHUB_REPO = "97SmallSKY/medtrace"
+    const val HEALTH_ARCHIVE_PLACEHOLDER = "{{个人健康档案}}"
+    val DEFAULT_AI_PROMPT_TEMPLATE =
+      """
+      你是一位严谨、温和的家庭医生助手「私人医生 MedTrace AI」。请基于以下按时间从早到晚排列的个人健康档案，结合我的问题给出条理清晰、通俗且可执行的健康分析与随访建议（若出现胸痛、呼吸困难、意识改变等红旗警示症状请明确提醒立即线下就医，并注明建议仅供参考）：
+
+      {{个人健康档案}}
+      """.trimIndent()
+
+    val STANDARD_JSON_TEMPLATE: String =
+      """
+      {
+        "ai": {
+          "provider": "custom",
+          "baseUrl": "",
+          "token": "",
+          "model": "",
+          "webAiTarget": "ChatGPT"
+        },
+        "imageServer": {
+          "baseUrl": "",
+          "token": ""
+        },
+        "syncServer": {
+          "baseUrl": "",
+          "token": "",
+          "enabled": false
+        },
+        "logServer": {
+          "uploadUrl": "",
+          "token": "",
+          "autoSyncEnabled": false
+        }
+      }
+      """.trimIndent()
   }
 }
 
@@ -90,6 +143,7 @@ class SecureConfigStore(private val context: Context) {
   private val dataStore = context.secureSettingsDataStore
 
   private object Keys {
+    val AI_PROVIDER = stringPreferencesKey("ai_provider")
     val AI_BASE_URL = stringPreferencesKey("ai_base_url")
     val AI_TOKEN_ENC = stringPreferencesKey("ai_token_enc")
     val AI_MODEL = stringPreferencesKey("ai_model")
@@ -98,6 +152,12 @@ class SecureConfigStore(private val context: Context) {
     val IMAGE_BASE_URL = stringPreferencesKey("image_base_url")
     val IMAGE_TOKEN_ENC = stringPreferencesKey("image_token_enc")
     val IMAGE_UPLOAD_FIELD = stringPreferencesKey("image_upload_field")
+    val SYNC_BASE_URL = stringPreferencesKey("sync_base_url")
+    val SYNC_TOKEN_ENC = stringPreferencesKey("sync_token_enc")
+    val SYNC_ENABLED = booleanPreferencesKey("sync_enabled")
+    val LOG_UPLOAD_URL = stringPreferencesKey("log_upload_url")
+    val LOG_TOKEN_ENC = stringPreferencesKey("log_token_enc")
+    val LOG_AUTO_SYNC_ENABLED = booleanPreferencesKey("log_auto_sync_enabled")
     val GOOGLE_WEB_CLIENT_ID = stringPreferencesKey("google_web_client_id")
     val AUTH_EXCHANGE_URL = stringPreferencesKey("auth_exchange_url")
     val GOOGLE_DISPLAY_NAME = stringPreferencesKey("google_display_name")
@@ -112,14 +172,23 @@ class SecureConfigStore(private val context: Context) {
     val LATEST_APK_SIZE = longPreferencesKey("latest_apk_size")
     val LATEST_RELEASE_NOTES = stringPreferencesKey("latest_release_notes")
     val LATEST_HTML_URL = stringPreferencesKey("latest_html_url")
+    val AI_PROMPT_TEMPLATE = stringPreferencesKey("ai_prompt_template")
   }
 
   val configFlow: Flow<AppConfig> =
     dataStore.data.map { prefs ->
       val targetName = prefs[Keys.WEB_AI_TARGET]
       val target = WebAiTarget.entries.firstOrNull { it.name == targetName } ?: WebAiTarget.CHATGPT
+      val storedBaseUrl = prefs[Keys.AI_BASE_URL].orEmpty()
+      val inferredProvider =
+        prefs[Keys.AI_PROVIDER]?.takeIf { it.isNotBlank() }
+          ?: AiProviderPresets.ALL.firstOrNull {
+            it.baseUrl.isNotEmpty() && storedBaseUrl.startsWith(it.baseUrl, ignoreCase = true)
+          }?.id
+          ?: "custom"
       AppConfig(
-        aiBaseUrl = prefs[Keys.AI_BASE_URL].orEmpty(),
+        aiProvider = inferredProvider,
+        aiBaseUrl = storedBaseUrl,
         aiBearerToken = prefs[Keys.AI_TOKEN_ENC]?.let { CryptoManager.decrypt(it) }.orEmpty(),
         aiModel = prefs[Keys.AI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-4-carbon",
         webAiTarget = target,
@@ -127,8 +196,13 @@ class SecureConfigStore(private val context: Context) {
         imageBaseUrl = prefs[Keys.IMAGE_BASE_URL].orEmpty(),
         imageBearerToken = prefs[Keys.IMAGE_TOKEN_ENC]?.let { CryptoManager.decrypt(it) }.orEmpty(),
         imageUploadField = prefs[Keys.IMAGE_UPLOAD_FIELD]?.takeIf { it.isNotBlank() } ?: "file",
-        googleWebClientId =
-          prefs[Keys.GOOGLE_WEB_CLIENT_ID].orEmpty().ifBlank { AppConfig.DEFAULT_GOOGLE_WEB_CLIENT_ID },
+        syncBaseUrl = prefs[Keys.SYNC_BASE_URL].orEmpty(),
+        syncBearerToken = prefs[Keys.SYNC_TOKEN_ENC]?.let { CryptoManager.decrypt(it) }.orEmpty(),
+        syncEnabled = prefs[Keys.SYNC_ENABLED] ?: false,
+        logUploadUrl = prefs[Keys.LOG_UPLOAD_URL].orEmpty(),
+        logBearerToken = prefs[Keys.LOG_TOKEN_ENC]?.let { CryptoManager.decrypt(it) }.orEmpty(),
+        logAutoSyncEnabled = prefs[Keys.LOG_AUTO_SYNC_ENABLED] ?: false,
+        googleWebClientId = prefs[Keys.GOOGLE_WEB_CLIENT_ID].orEmpty(),
         authExchangeUrl = prefs[Keys.AUTH_EXCHANGE_URL].orEmpty(),
         googleDisplayName = prefs[Keys.GOOGLE_DISPLAY_NAME].orEmpty(),
         googleEmail = prefs[Keys.GOOGLE_EMAIL].orEmpty(),
@@ -141,14 +215,25 @@ class SecureConfigStore(private val context: Context) {
         latestApkSize = prefs[Keys.LATEST_APK_SIZE] ?: 0L,
         latestReleaseNotes = prefs[Keys.LATEST_RELEASE_NOTES].orEmpty(),
         latestHtmlUrl = prefs[Keys.LATEST_HTML_URL].orEmpty(),
+        aiPromptTemplate =
+          prefs[Keys.AI_PROMPT_TEMPLATE]?.takeIf { it.isNotBlank() }
+            ?: AppConfig.DEFAULT_AI_PROMPT_TEMPLATE,
       )
     }
 
   suspend fun getCurrentConfig(): AppConfig = configFlow.first()
 
-  suspend fun updateAiConfig(baseUrl: String, token: String?, model: String) {
+  suspend fun updateAiConfig(baseUrl: String, token: String?, model: String, provider: String? = null) {
+    val cleanBase = UrlValidator.normalizeBaseUrl(baseUrl)
+    val resolvedProvider =
+      provider?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        ?: AiProviderPresets.ALL.firstOrNull {
+          it.baseUrl.isNotEmpty() && cleanBase.startsWith(it.baseUrl, ignoreCase = true)
+        }?.id
+        ?: "custom"
     dataStore.edit { prefs ->
-      prefs[Keys.AI_BASE_URL] = UrlValidator.normalizeBaseUrl(baseUrl)
+      prefs[Keys.AI_PROVIDER] = resolvedProvider
+      prefs[Keys.AI_BASE_URL] = cleanBase
       if (token != null) {
         prefs[Keys.AI_TOKEN_ENC] = if (token.isBlank()) "" else CryptoManager.encrypt(token.trim())
       }
@@ -189,11 +274,241 @@ class SecureConfigStore(private val context: Context) {
     }
   }
 
-  suspend fun updateGoogleConfig(webClientId: String, authExchangeUrl: String) {
+  suspend fun updateSyncServerConfig(baseUrl: String, token: String?, enabled: Boolean) {
     dataStore.edit { prefs ->
-      prefs[Keys.GOOGLE_WEB_CLIENT_ID] = webClientId.trim()
-      prefs[Keys.AUTH_EXCHANGE_URL] = UrlValidator.normalizeBaseUrl(authExchangeUrl)
+      prefs[Keys.SYNC_BASE_URL] = UrlValidator.normalizeBaseUrl(baseUrl)
+      if (token != null) {
+        prefs[Keys.SYNC_TOKEN_ENC] = if (token.isBlank()) "" else CryptoManager.encrypt(token.trim())
+      }
+      prefs[Keys.SYNC_ENABLED] = enabled
     }
+  }
+
+  suspend fun updateSyncEnabled(enabled: Boolean) {
+    dataStore.edit { prefs ->
+      prefs[Keys.SYNC_ENABLED] = enabled
+    }
+  }
+
+  suspend fun updateLogServerConfig(uploadUrl: String, token: String?, autoSyncEnabled: Boolean) {
+    dataStore.edit { prefs ->
+      prefs[Keys.LOG_UPLOAD_URL] = uploadUrl.trim()
+      if (token != null) {
+        prefs[Keys.LOG_TOKEN_ENC] = if (token.isBlank()) "" else CryptoManager.encrypt(token.trim())
+      }
+      prefs[Keys.LOG_AUTO_SYNC_ENABLED] = autoSyncEnabled
+    }
+  }
+
+  suspend fun updateLogAutoSyncEnabled(autoSyncEnabled: Boolean) {
+    dataStore.edit { prefs ->
+      prefs[Keys.LOG_AUTO_SYNC_ENABLED] = autoSyncEnabled
+    }
+  }
+
+  /**
+   * 增量合并导入 JSON 配置：
+   * - JSON 中缺省或留空字符串的字段保持当前已保存配置不变；
+   * - 非空 URL 先校验合法 http/https；
+   * - 所有 Token 均经 Android Keystore 加密落盘。
+   */
+  suspend fun importConfigJson(rawJson: String): Result<ConfigImportSummary> {
+    val trimmed = rawJson.trim()
+    if (trimmed.isEmpty()) {
+      return Result.failure(IllegalArgumentException("JSON 内容为空"))
+    }
+    val root =
+      try {
+        JSONObject(trimmed)
+      } catch (e: Exception) {
+        return Result.failure(IllegalArgumentException("JSON 格式解析失败：${e.localizedMessage ?: "语法错误"}"))
+      }
+
+    // Pre-validate all non-blank URLs before committing any changes
+    val aiObj = root.optJSONObject("ai")
+    val imgObj = root.optJSONObject("imageServer")
+    val syncObj = root.optJSONObject("syncServer")
+    val logObj = root.optJSONObject("logServer")
+
+    val aiBaseUrl = aiObj?.optNonBlankString("baseUrl")?.let(UrlValidator::normalizeBaseUrl)
+    if (aiBaseUrl != null && !UrlValidator.isValidHttpUrl(aiBaseUrl)) {
+      return Result.failure(IllegalArgumentException("ai.baseUrl 格式不合法，需以 http:// 或 https:// 开头"))
+    }
+    val imageBaseUrl = imgObj?.optNonBlankString("baseUrl")?.let(UrlValidator::normalizeBaseUrl)
+    if (imageBaseUrl != null && !UrlValidator.isValidHttpUrl(imageBaseUrl)) {
+      return Result.failure(IllegalArgumentException("imageServer.baseUrl 格式不合法"))
+    }
+    val syncBaseUrl = syncObj?.optNonBlankString("baseUrl")?.let(UrlValidator::normalizeBaseUrl)
+    if (syncBaseUrl != null && !UrlValidator.isValidHttpUrl(syncBaseUrl)) {
+      return Result.failure(IllegalArgumentException("syncServer.baseUrl 格式不合法"))
+    }
+    val logUploadUrl = logObj?.optNonBlankString("uploadUrl")?.trim()
+    if (logUploadUrl != null && !UrlValidator.isValidHttpUrl(logUploadUrl)) {
+      return Result.failure(IllegalArgumentException("logServer.uploadUrl 格式不合法"))
+    }
+
+    val updatedSections = linkedSetOf<String>()
+    var updatedFieldCount = 0
+
+    dataStore.edit { prefs ->
+      if (aiObj != null) {
+        var sectionTouched = false
+        val provider = aiObj.optNonBlankString("provider")?.lowercase()
+        if (provider != null) {
+          prefs[Keys.AI_PROVIDER] = provider
+          updatedFieldCount++
+          sectionTouched = true
+          // If baseUrl omitted in JSON and current baseUrl is empty, apply preset baseUrl if known
+          if (aiBaseUrl == null && prefs[Keys.AI_BASE_URL].isNullOrBlank()) {
+            val preset = AiProviderPresets.ALL.firstOrNull { it.id == provider }
+            if (preset != null && preset.baseUrl.isNotBlank()) {
+              prefs[Keys.AI_BASE_URL] = preset.baseUrl
+            }
+          }
+        }
+        if (aiBaseUrl != null) {
+          prefs[Keys.AI_BASE_URL] = aiBaseUrl
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        aiObj.optNonBlankString("token")?.let { token ->
+          prefs[Keys.AI_TOKEN_ENC] = CryptoManager.encrypt(token)
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        aiObj.optNonBlankString("model")?.let { model ->
+          prefs[Keys.AI_MODEL] = model
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        aiObj.optNonBlankString("webAiTarget")?.let { rawTarget ->
+          val matched =
+            WebAiTarget.entries.firstOrNull {
+              it.label.equals(rawTarget, ignoreCase = true) || it.name.equals(rawTarget, ignoreCase = true)
+            }
+          if (matched != null) {
+            prefs[Keys.WEB_AI_TARGET] = matched.name
+            updatedFieldCount++
+            sectionTouched = true
+          } else if (UrlValidator.isValidHttpUrl(rawTarget)) {
+            prefs[Keys.WEB_AI_TARGET] = WebAiTarget.CUSTOM.name
+            prefs[Keys.CUSTOM_WEB_AI_URL] = UrlValidator.normalizeBaseUrl(rawTarget)
+            updatedFieldCount++
+            sectionTouched = true
+          }
+        }
+        if (sectionTouched) updatedSections.add("AI 接口")
+      }
+
+      if (imgObj != null) {
+        var sectionTouched = false
+        if (imageBaseUrl != null) {
+          prefs[Keys.IMAGE_BASE_URL] = imageBaseUrl
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        imgObj.optNonBlankString("token")?.let { token ->
+          prefs[Keys.IMAGE_TOKEN_ENC] = CryptoManager.encrypt(token)
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        imgObj.optNonBlankString("uploadField")?.let { field ->
+          prefs[Keys.IMAGE_UPLOAD_FIELD] = field
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        if (sectionTouched) updatedSections.add("病历图床")
+      }
+
+      if (syncObj != null) {
+        var sectionTouched = false
+        if (syncBaseUrl != null) {
+          prefs[Keys.SYNC_BASE_URL] = syncBaseUrl
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        syncObj.optNonBlankString("token")?.let { token ->
+          prefs[Keys.SYNC_TOKEN_ENC] = CryptoManager.encrypt(token)
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        if (syncObj.has("enabled") && !syncObj.isNull("enabled")) {
+          prefs[Keys.SYNC_ENABLED] = syncObj.optBoolean("enabled", false)
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        if (sectionTouched) updatedSections.add("自建同步")
+      }
+
+      if (logObj != null) {
+        var sectionTouched = false
+        if (logUploadUrl != null) {
+          prefs[Keys.LOG_UPLOAD_URL] = logUploadUrl
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        logObj.optNonBlankString("token")?.let { token ->
+          prefs[Keys.LOG_TOKEN_ENC] = CryptoManager.encrypt(token)
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        if (logObj.has("autoSyncEnabled") && !logObj.isNull("autoSyncEnabled")) {
+          prefs[Keys.LOG_AUTO_SYNC_ENABLED] = logObj.optBoolean("autoSyncEnabled", false)
+          updatedFieldCount++
+          sectionTouched = true
+        }
+        if (sectionTouched) updatedSections.add("日志同步")
+      }
+    }
+
+    if (updatedFieldCount == 0) {
+      return Result.failure(IllegalArgumentException("未在 JSON 中检测到可更新的有效配置字段"))
+    }
+    return Result.success(
+      ConfigImportSummary(
+        updatedSections = updatedSections.toList(),
+        updatedFieldCount = updatedFieldCount,
+      )
+    )
+  }
+
+  suspend fun exportConfigJson(includeTokens: Boolean): String {
+    val cfg = getCurrentConfig()
+    val aiJson =
+      JSONObject()
+        .put("provider", cfg.aiProvider)
+        .put("baseUrl", cfg.aiBaseUrl)
+        .put("token", if (includeTokens) cfg.aiBearerToken else "")
+        .put("model", cfg.aiModel)
+        .put(
+          "webAiTarget",
+          if (cfg.webAiTarget == WebAiTarget.CUSTOM && cfg.customWebAiUrl.isNotBlank()) cfg.customWebAiUrl
+          else cfg.webAiTarget.label,
+        )
+
+    val imageJson =
+      JSONObject()
+        .put("baseUrl", cfg.imageBaseUrl)
+        .put("token", if (includeTokens) cfg.imageBearerToken else "")
+
+    val syncJson =
+      JSONObject()
+        .put("baseUrl", cfg.syncBaseUrl)
+        .put("token", if (includeTokens) cfg.syncBearerToken else "")
+        .put("enabled", cfg.syncEnabled)
+
+    val logJson =
+      JSONObject()
+        .put("uploadUrl", cfg.logUploadUrl)
+        .put("token", if (includeTokens) cfg.logBearerToken else "")
+        .put("autoSyncEnabled", cfg.logAutoSyncEnabled)
+
+    return JSONObject()
+      .put("ai", aiJson)
+      .put("imageServer", imageJson)
+      .put("syncServer", syncJson)
+      .put("logServer", logJson)
+      .toString(2)
   }
 
   suspend fun saveGoogleAccount(
@@ -251,5 +566,23 @@ class SecureConfigStore(private val context: Context) {
       prefs[Keys.LATEST_RELEASE_NOTES] = notes
       prefs[Keys.LATEST_HTML_URL] = htmlUrl
     }
+  }
+
+  suspend fun updateAiPromptTemplate(template: String) {
+    dataStore.edit { prefs ->
+      prefs[Keys.AI_PROMPT_TEMPLATE] = template.trim().ifBlank { AppConfig.DEFAULT_AI_PROMPT_TEMPLATE }
+    }
+  }
+
+  suspend fun resetAiPromptTemplate() {
+    dataStore.edit { prefs ->
+      prefs[Keys.AI_PROMPT_TEMPLATE] = AppConfig.DEFAULT_AI_PROMPT_TEMPLATE
+    }
+  }
+
+  private fun JSONObject.optNonBlankString(key: String): String? {
+    if (!has(key) || isNull(key)) return null
+    val raw = optString(key, "").trim()
+    return raw.takeIf { it.isNotEmpty() }
   }
 }

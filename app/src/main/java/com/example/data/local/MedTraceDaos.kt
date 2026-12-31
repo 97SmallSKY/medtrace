@@ -12,8 +12,14 @@ interface MedicationDao {
   @Query("SELECT * FROM medications WHERE isDeleted = 0 ORDER BY (remainingCount - lowStockThreshold) ASC, id ASC")
   fun observeActiveMedications(): Flow<List<MedicationEntity>>
 
+  @Query("SELECT * FROM medications ORDER BY isDeleted ASC, id ASC")
+  fun observeAllMedicationsIncludingDeleted(): Flow<List<MedicationEntity>>
+
   @Query("SELECT * FROM medications WHERE id = :id LIMIT 1")
   suspend fun getMedicationById(id: Long): MedicationEntity?
+
+  @Query("SELECT * FROM medications WHERE isDeleted = 0 AND name = :name LIMIT 1")
+  suspend fun findActiveByName(name: String): MedicationEntity?
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(medication: MedicationEntity): Long
@@ -35,6 +41,12 @@ interface MedicationDao {
 interface MedicationScheduleDao {
   @Query("SELECT * FROM medication_schedules WHERE isDeleted = 0 ORDER BY timeOfDay ASC")
   fun observeActiveSchedules(): Flow<List<MedicationScheduleEntity>>
+
+  @Query("SELECT * FROM medication_schedules WHERE id = :id LIMIT 1")
+  suspend fun getScheduleById(id: Long): MedicationScheduleEntity?
+
+  @Query("SELECT * FROM medication_schedules WHERE medicationId = :medicationId AND isDeleted = 0 ORDER BY timeOfDay ASC")
+  suspend fun getSchedulesByMedication(medicationId: Long): List<MedicationScheduleEntity>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(schedule: MedicationScheduleEntity): Long
@@ -71,6 +83,9 @@ interface MedicationLogDao {
 
   @Query("UPDATE medication_logs SET status = :status, actualTakenAt = :actualTakenAt, note = :note WHERE id = :id")
   suspend fun updateLogDetail(id: Long, status: String, actualTakenAt: Long?, note: String)
+
+  @Query("DELETE FROM medication_logs WHERE medicationId = :medicationId AND scheduledDate = :date AND status = 'PENDING'")
+  suspend fun deletePendingLogsForMedicationOnDate(medicationId: Long, date: String)
 
   @Query("DELETE FROM medication_logs")
   suspend fun deleteAll()
@@ -233,6 +248,9 @@ interface DrugCatalogDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(item: DrugCatalogEntity): Long
+
+  @Query("DELETE FROM drug_catalog WHERE isUserCustom = 0")
+  suspend fun deleteBuiltInDrugs()
 }
 
 @Dao

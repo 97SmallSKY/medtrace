@@ -9,6 +9,8 @@ import android.net.Uri
 import android.util.Base64
 import com.example.data.config.AppConfig
 import com.example.data.config.UrlValidator
+import com.example.data.logging.DiagnosticLogger
+import com.example.data.logging.LogTag
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -215,13 +217,26 @@ object ImageUploadClient {
           reqBuilder.addHeader("Authorization", "Bearer ${config.imageBearerToken.trim()}")
         }
 
-        aiLongClient.newCall(reqBuilder.build()).execute().use { response ->
-          val bodyText = response.body?.string().orEmpty().trim()
-          if (!response.isSuccessful) {
-            throw IllegalStateException("图床上传失败（HTTP ${response.code}）：${bodyText.take(120)}")
+        val startMs = System.currentTimeMillis()
+        try {
+          aiLongClient.newCall(reqBuilder.build()).execute().use { response ->
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val bodyText = response.body?.string().orEmpty().trim()
+            if (!response.isSuccessful) {
+              val errMsg = "图床上传失败（HTTP ${response.code}）：${bodyText.take(240)}"
+              DiagnosticLogger.error(LogTag.OCR, "图床上传失败: url=$uploadUrl, field=$fieldName, file=${file.name}, size=${file.length()}, elapsed=${elapsed}ms, code=${response.code}, body=$bodyText")
+              throw IllegalStateException(errMsg)
+            }
+            val remoteUrl =
+              extractRemoteUrl(bodyText)
+                ?: throw IllegalStateException("图床已返回成功，但未解析到图片 URL")
+            DiagnosticLogger.info(LogTag.OCR, "图床上传成功: url=$uploadUrl, size=${file.length()}, elapsed=${elapsed}ms")
+            remoteUrl
           }
-          extractRemoteUrl(bodyText)
-            ?: throw IllegalStateException("图床已返回成功，但未解析到图片 URL")
+        } catch (e: Exception) {
+          val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+          DiagnosticLogger.error(LogTag.OCR, "图床上传异常: url=$uploadUrl, elapsed=${elapsed}ms", throwable = e)
+          throw e
         }
       }
     }
@@ -312,30 +327,52 @@ object AiOcrClient {
             .put("messages", messages)
             .toString()
 
+        val endpoint = resolveChatEndpoint(config.aiBaseUrl)
+        val startMs = System.currentTimeMillis()
         val request =
           Request.Builder()
-            .url(resolveChatEndpoint(config.aiBaseUrl))
+            .url(endpoint)
             .addHeader("Authorization", "Bearer ${config.aiBearerToken.trim()}")
             .addHeader("Content-Type", "application/json; charset=utf-8")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        aiLongClient.newCall(request).execute().use { response ->
-          val body = response.body?.string().orEmpty()
-          if (!response.isSuccessful) {
-            throw IllegalStateException("AI 识别失败（HTTP ${response.code}）：${body.take(150)}")
+        try {
+          aiLongClient.newCall(request).execute().use { response ->
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+              DiagnosticLogger.error(
+                LogTag.OCR,
+                "病历 OCR 识别失败: endpoint=$endpoint, model=${config.aiModel}, imageCount=${localPaths.size}, elapsed=${elapsed}ms, code=${response.code}, body=$body",
+              )
+              throw IllegalStateException("AI 识别失败（HTTP ${response.code}）：${body.take(150)}")
+            }
+            val root = JSONObject(body)
+            val textContent =
+              root.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+            if (textContent.isBlank()) {
+              DiagnosticLogger.warn(LogTag.OCR, "病历 OCR 返回空内容: endpoint=$endpoint, model=${config.aiModel}, elapsed=${elapsed}ms")
+              throw IllegalStateException("AI 接口未返回有效内容")
+            }
+            DiagnosticLogger.info(
+              LogTag.OCR,
+              "病历 OCR 识别完成: endpoint=$endpoint, model=${config.aiModel}, imageCount=${localPaths.size}, elapsed=${elapsed}ms, chars=${textContent.length}",
+            )
+            parseOcrJson(textContent)
           }
-          val root = JSONObject(body)
-          val textContent =
-            root.optJSONArray("choices")
-              ?.optJSONObject(0)
-              ?.optJSONObject("message")
-              ?.optString("content")
-              .orEmpty()
-          if (textContent.isBlank()) {
-            throw IllegalStateException("AI 接口未返回有效内容")
-          }
-          parseOcrJson(textContent)
+        } catch (e: Exception) {
+          val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+          DiagnosticLogger.error(
+            LogTag.OCR,
+            "病历 OCR 识别异常: endpoint=$endpoint, model=${config.aiModel}, imageCount=${localPaths.size}, elapsed=${elapsed}ms",
+            throwable = e,
+          )
+          throw e
         }
       }
     }
@@ -414,31 +451,53 @@ object AiChatClient {
             .put("messages", msgArray)
             .toString()
 
+        val endpoint = resolveChatEndpoint(config.aiBaseUrl)
+        val startMs = System.currentTimeMillis()
         val request =
           Request.Builder()
-            .url(resolveChatEndpoint(config.aiBaseUrl))
+            .url(endpoint)
             .addHeader("Authorization", "Bearer ${config.aiBearerToken.trim()}")
             .addHeader("Content-Type", "application/json; charset=utf-8")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        aiLongClient.newCall(request).execute().use { response ->
-          val body = response.body?.string().orEmpty()
-          if (!response.isSuccessful) {
-            throw IllegalStateException("AI 对话请求失败（HTTP ${response.code}）：${body.take(160)}")
+        try {
+          aiLongClient.newCall(request).execute().use { response ->
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+              DiagnosticLogger.error(
+                LogTag.AI,
+                "AI 对话失败: endpoint=$endpoint, model=${config.aiModel}, msgCount=${messages.size}, elapsed=${elapsed}ms, code=${response.code}, body=$body",
+              )
+              throw IllegalStateException("AI 对话请求失败（HTTP ${response.code}）：${body.take(160)}")
+            }
+            val root = JSONObject(body)
+            val reply =
+              root.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+                .trim()
+            if (reply.isEmpty()) {
+              DiagnosticLogger.warn(LogTag.AI, "AI 对话返回空回复: endpoint=$endpoint, model=${config.aiModel}, elapsed=${elapsed}ms")
+              throw IllegalStateException("AI 服务器返回了空回复")
+            }
+            DiagnosticLogger.info(
+              LogTag.AI,
+              "AI 对话成功: endpoint=$endpoint, model=${config.aiModel}, msgCount=${messages.size}, elapsed=${elapsed}ms, replyChars=${reply.length}",
+            )
+            reply
           }
-          val root = JSONObject(body)
-          val reply =
-            root.optJSONArray("choices")
-              ?.optJSONObject(0)
-              ?.optJSONObject("message")
-              ?.optString("content")
-              .orEmpty()
-              .trim()
-          if (reply.isEmpty()) {
-            throw IllegalStateException("AI 服务器返回了空回复")
-          }
-          reply
+        } catch (e: Exception) {
+          val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+          DiagnosticLogger.error(
+            LogTag.AI,
+            "AI 对话请求异常: endpoint=$endpoint, model=${config.aiModel}, elapsed=${elapsed}ms",
+            throwable = e,
+          )
+          throw e
         }
       }
     }
@@ -474,28 +533,50 @@ object AudioTranscriptionClient {
             .addFormDataPart("language", "zh")
             .build()
 
+        val endpoint = resolveTranscriptionEndpoint(config.aiBaseUrl)
+        val startMs = System.currentTimeMillis()
         val request =
           Request.Builder()
-            .url(resolveTranscriptionEndpoint(config.aiBaseUrl))
+            .url(endpoint)
             .addHeader("Authorization", "Bearer ${config.aiBearerToken.trim()}")
             .post(multipart)
             .build()
 
-        aiLongClient.newCall(request).execute().use { response ->
-          val body = response.body?.string().orEmpty().trim()
-          if (!response.isSuccessful) {
-            throw IllegalStateException("语音转写失败（HTTP ${response.code}）：${body.take(140)}")
-          }
-          val transcript =
-            try {
-              JSONObject(body).optString("text").trim()
-            } catch (_: Exception) {
-              body
+        try {
+          aiLongClient.newCall(request).execute().use { response ->
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val body = response.body?.string().orEmpty().trim()
+            if (!response.isSuccessful) {
+              DiagnosticLogger.error(
+                LogTag.AI,
+                "语音转写失败: endpoint=$endpoint, model=$modelName, fileSize=${file.length()}, elapsed=${elapsed}ms, code=${response.code}, body=$body",
+              )
+              throw IllegalStateException("语音转写失败（HTTP ${response.code}）：${body.take(140)}")
             }
-          if (transcript.isBlank()) {
-            throw IllegalStateException("转写完成但未识别到有效文字")
+            val transcript =
+              try {
+                JSONObject(body).optString("text").trim()
+              } catch (_: Exception) {
+                body
+              }
+            if (transcript.isBlank()) {
+              DiagnosticLogger.warn(LogTag.AI, "语音转写返回空结果: endpoint=$endpoint, elapsed=${elapsed}ms")
+              throw IllegalStateException("转写完成但未识别到有效文字")
+            }
+            DiagnosticLogger.info(
+              LogTag.AI,
+              "语音转写完成: endpoint=$endpoint, model=$modelName, fileSize=${file.length()}, elapsed=${elapsed}ms, chars=${transcript.length}",
+            )
+            transcript
           }
-          transcript
+        } catch (e: Exception) {
+          val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+          DiagnosticLogger.error(
+            LogTag.AI,
+            "语音转写请求异常: endpoint=$endpoint, model=$modelName, elapsed=${elapsed}ms",
+            throwable = e,
+          )
+          throw e
         }
       }
     }

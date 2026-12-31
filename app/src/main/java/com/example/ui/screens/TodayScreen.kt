@@ -133,9 +133,13 @@ fun TodayScreen(
       }
 
       item(key = "week_strip", contentType = "week_strip") {
-        WeekProgressStripCard(
-          days = uiState.weekStrip,
+        TodayCalendarCard(
+          weekStrip = uiState.weekStrip,
+          selectedDateIso = uiState.selectedDateIso,
+          todayIso = uiState.todayIso,
+          dayStatusByIso = uiState.dayStatusByIso,
           onSelectDate = onSelectDate,
+          onGoToToday = onGoToToday,
         )
       }
 
@@ -144,7 +148,7 @@ fun TodayScreen(
           Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            color = MedBlueSoft.copy(alpha = 0.7f),
+            color = if (uiState.isViewingFuture) MedGreenSoft else MedBlueSoft.copy(alpha = 0.7f),
           ) {
             Row(
               modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -152,10 +156,14 @@ fun TodayScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
-                text = "正在查看历史日期 · 点击条目可补录或修正状态",
+                text =
+                  if (uiState.isViewingFuture) "正在预览未来服药计划 · 已按周期变频解析当日剂量"
+                  else "正在查看历史日期 · 点击条目可补录或修正状态",
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = MedBlue,
+                color = if (uiState.isViewingFuture) MedGreenDark else MedBlue,
+                modifier = Modifier.weight(1f),
               )
+              Spacer(modifier = Modifier.width(8.dp))
               Text(
                 text = "回到今天",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -183,16 +191,27 @@ fun TodayScreen(
           TimeGroupSection(
             group = group,
             isPastDate = uiState.selectedDateIso < uiState.todayIso,
+            isFutureDate = uiState.isViewingFuture,
             onToggleMed = { item ->
+              if (uiState.isViewingFuture) {
+                // Future preview mode does not allow premature check-off
+                return@TimeGroupSection
+              }
               if (!uiState.isViewingToday) {
                 statusDialogMed = item
               } else {
                 onToggleMed(item, true)
               }
             },
-            onOpenMedStatusSheet = { statusDialogMed = it },
-            onToggleCheckup = onToggleCheckup,
-            onConfirmAll = { onConfirmGroupAll(group, true) },
+            onOpenMedStatusSheet = { item ->
+              if (!uiState.isViewingFuture) statusDialogMed = item
+            },
+            onToggleCheckup = { item ->
+              if (!uiState.isViewingFuture) onToggleCheckup(item)
+            },
+            onConfirmAll = {
+              if (!uiState.isViewingFuture) onConfirmGroupAll(group, true)
+            },
           )
         }
       }
@@ -244,11 +263,7 @@ fun TodayScreen(
           onClick = {
             datePickerState.selectedDateMillis?.let { utcMillis ->
               val pickedIso = DateUtils.parseIsoUtcToLocalIso(utcMillis)
-              if (pickedIso <= uiState.todayIso) {
-                onSelectDate(pickedIso)
-              } else {
-                onSelectDate(uiState.todayIso)
-              }
+              onSelectDate(pickedIso)
             }
             showDatePicker = false
           }
@@ -368,94 +383,10 @@ private fun TodayHeader(
 }
 
 @Composable
-private fun WeekProgressStripCard(
-  days: List<DayStripItem>,
-  onSelectDate: (String) -> Unit,
-) {
-  Surface(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(24.dp),
-    color = MedSurface,
-    shadowElevation = 2.dp,
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      days.forEach { day ->
-        val highlighted = day.isSelected
-        Column(
-          modifier =
-            Modifier.width(46.dp)
-              .clip(RoundedCornerShape(22.dp))
-              .background(if (highlighted) MedRed else Color.Transparent)
-              .clickable { onSelectDate(day.dateIso) }
-              .padding(vertical = 7.dp)
-              .testTag("strip_day_${day.dateIso}"),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Text(
-            text = if (day.isToday) "今天" else day.weekdayLabel,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = if (highlighted) MedSurface else MedTextSecondary,
-          )
-          if (highlighted) {
-            Box(
-              modifier = Modifier.size(28.dp).clip(CircleShape).background(MedSurface),
-              contentAlignment = Alignment.Center,
-            ) {
-              Text(
-                text = day.dayNumber.toString(),
-                style =
-                  MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum",
-                  ),
-                color = MedRed,
-              )
-            }
-          } else {
-            val circleColor =
-              when {
-                day.allCompleted -> MedGreen
-                day.hasMissedOrSkipped -> MedAmber
-                day.hasLogs -> MedGreen
-                else -> MedSurfaceMuted
-              }
-            Box(
-              modifier = Modifier.size(28.dp).clip(CircleShape).background(circleColor),
-              contentAlignment = Alignment.Center,
-            ) {
-              if (day.hasLogs) {
-                Icon(
-                  imageVector =
-                    if (day.hasMissedOrSkipped && !day.allCompleted) Icons.Rounded.Schedule
-                    else Icons.Rounded.Check,
-                  contentDescription = null,
-                  tint = MedSurface,
-                  modifier = Modifier.size(16.dp),
-                )
-              } else {
-                Text(
-                  text = day.dayNumber.toString(),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MedTextTertiary,
-                )
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
 private fun TimeGroupSection(
   group: TodayTimeGroup,
   isPastDate: Boolean,
+  isFutureDate: Boolean,
   onToggleMed: (TodayItem.MedItem) -> Unit,
   onOpenMedStatusSheet: (TodayItem.MedItem) -> Unit,
   onToggleCheckup: (TodayItem.CheckupItem) -> Unit,
@@ -559,29 +490,31 @@ private fun TimeGroupSection(
           }
         }
 
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+        if (!isFutureDate) {
+          HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
 
-        Row(
-          modifier =
-            Modifier.fillMaxWidth()
-              .height(48.dp)
-              .clickable(enabled = !group.allDone, onClick = onConfirmAll)
-              .testTag("today_confirm_all_${group.timeOfDay}"),
-          horizontalArrangement = Arrangement.Center,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Check,
-            contentDescription = null,
-            tint = if (group.allDone) MedGreenDark else MedRed,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = if (group.allDone) "本组已全部确认" else stringResource(R.string.action_confirm_all),
-            style = MaterialTheme.typography.labelLarge,
-            color = if (group.allDone) MedGreenDark else MedRed,
-          )
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .height(48.dp)
+                .clickable(enabled = !group.allDone, onClick = onConfirmAll)
+                .testTag("today_confirm_all_${group.timeOfDay}"),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Check,
+              contentDescription = null,
+              tint = if (group.allDone) MedGreenDark else MedRed,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = if (group.allDone) "本组已全部确认" else stringResource(R.string.action_confirm_all),
+              style = MaterialTheme.typography.labelLarge,
+              color = if (group.allDone) MedGreenDark else MedRed,
+            )
+          }
         }
       }
     }

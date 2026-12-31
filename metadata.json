@@ -1,6 +1,1 @@
-{
-  "name": "私人医生",
-  "description": "个人病历归档、服药打卡提醒、库存预警与时间线 AI 问诊助手（MedTrace）",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
+{"name":"私人医生","description":"个人病历归档、服药打卡提醒、库存预警与时间线 AI 问诊助手（MedTrace）","requestFramePermissions":[],"majorCapabilities":["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]}

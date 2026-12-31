@@ -8,6 +8,8 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.data.config.UrlValidator
+import com.example.data.logging.DiagnosticLogger
+import com.example.data.logging.LogTag
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -111,8 +113,10 @@ object ServerConnectionTester {
           }
         } catch (e: Exception) {
           lastError = "网络错误：${e.localizedMessage ?: e.javaClass.simpleName}"
+          DiagnosticLogger.error(LogTag.AI, "AI 连通性测试网络异常: endpoint=$endpoint", throwable = e)
         }
       }
+      DiagnosticLogger.warn(LogTag.AI, "AI 连通性测试失败: baseUrl=$cleanBase, reason=$lastError")
       ConnectionTestResult.Error(lastError)
     }
 
@@ -170,8 +174,10 @@ object ServerConnectionTester {
           }
         } catch (e: Exception) {
           lastError = "网络错误：${e.localizedMessage ?: e.javaClass.simpleName}"
+          DiagnosticLogger.error(LogTag.OCR, "图床连通性测试网络异常: endpoint=$endpoint", throwable = e)
         }
       }
+      DiagnosticLogger.warn(LogTag.OCR, "图床连通性测试失败: baseUrl=$cleanBase, reason=$lastError")
       ConnectionTestResult.Error(lastError)
     }
 
@@ -355,6 +361,7 @@ object GitHubUpdater {
           }
 
           val isNewer = isVersionNewer(remote = tagName, current = BuildConfig.VERSION_NAME)
+          DiagnosticLogger.info(LogTag.UPDATE, "检查更新成功: repo=$cleanRepo, latest=$tagName, current=${BuildConfig.VERSION_NAME}, hasNewer=$isNewer")
           GitHubCheckResult.Success(
             GitHubReleaseInfo(
               tagName = tagName,
@@ -369,6 +376,7 @@ object GitHubUpdater {
           )
         }
       } catch (e: Exception) {
+        DiagnosticLogger.error(LogTag.UPDATE, "检查 GitHub Release 更新异常: repo=$cleanRepo", throwable = e)
         GitHubCheckResult.Error("检查更新失败：${e.localizedMessage ?: e.javaClass.simpleName}")
       }
     }
@@ -431,9 +439,11 @@ object GitHubUpdater {
             }
           }
           onProgress(1f)
+          DiagnosticLogger.info(LogTag.UPDATE, "APK 下载完成: file=${targetFile.name}, bytes=$downloaded")
           Result.success(targetFile)
         }
       } catch (e: Exception) {
+        DiagnosticLogger.error(LogTag.UPDATE, "APK 下载异常: url=$downloadUrl", throwable = e)
         Result.failure(e)
       }
     }

@@ -25,9 +25,14 @@ object VitalType {
 }
 
 object MedFormType {
-  const val CAPSULE = "CAPSULE"
   const val TABLET = "TABLET"
-  const val PILL = "PILL"
+  const val CAPSULE = "CAPSULE"
+  const val GRANULE = "GRANULE"
+  const val ORAL_LIQUID = "ORAL_LIQUID"
+  const val EYE_DROPS = "EYE_DROPS"
+  const val PATCH = "PATCH"
+  const val INJECTION = "INJECTION"
+  const val PILL = "PILL" // 兼容旧版数据
 }
 
 object ImageUploadStatus {
@@ -78,6 +83,20 @@ data class MedicationScheduleEntity(
   val daysMask: Int = 0b1111111,
   val enabled: Boolean = true,
   val isDeleted: Boolean = false,
+  val startDate: String = "",
+  val scheduleMode: String = ScheduleMode.DAILY_FIXED,
+  val cycleUnit: String = CycleUnit.WEEK,
+  val specialDaysCount: Int = 1,
+  val specialDoseAmount: Double = 1.0,
+  val regularDoseAmount: Double = 0.0,
+  val distributionMode: String = DistributionMode.AUTO_EVEN,
+  val manualSpecialOffsets: String = "",
+  val courseType: String = CourseType.LONG_TERM,
+  val endDate: String = "",
+  val overdueAlarmEnabled: Boolean = true,
+  val overdueMode: String = OverdueMode.GRACE_MINUTES,
+  val overdueGraceMinutes: Int = 60,
+  val overdueCustomTime: String = "",
 )
 
 /**
@@ -178,7 +197,8 @@ data class DoctorOrderEntity(
   val recordedAt: Long = System.currentTimeMillis(),
   val audioLocalPath: String? = null, // 持久化于 filesDir/audio_notes/
   val audioDurationSec: Int = 0,
-  val transcriptText: String = "", // 预留：Milestone 4 对接自建服务器转写
+  val transcriptText: String = "",
+  val linkedMedicationIds: String = "", // 逗号分隔的药品 ID（可选关联）
   val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -260,7 +280,7 @@ data class HospitalHistoryEntity(
 )
 
 /**
- * 本地常见药品词库表：预置 40 种常见慢病/家庭药，并自动沉淀用户自定义药品模板。
+ * 本地常见药品词库表：预置 170+ 种常见临床/家庭药（支持多规格联动），并自动沉淀用户自定义药品模板。
  */
 @Entity(
   tableName = "drug_catalog",
@@ -277,6 +297,8 @@ data class DrugCatalogEntity(
   val defaultMealNote: String = "口服",
   val isUserCustom: Boolean = false,
   val searchKeywords: String = "",
+  val specsSpecPackList: String = "",
+  val category: String = "",
 )
 
 /**

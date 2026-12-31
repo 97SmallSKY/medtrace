@@ -45,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,8 +59,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.logging.DiagnosticLogger
+import com.example.data.logging.LogTag
 import com.example.ui.AdherenceSummary
 import com.example.ui.AiConsultationViewModel
 import com.example.ui.MainViewModel
@@ -143,6 +149,26 @@ private fun MedTraceRootApp(
   var showAddCheckupDialog by remember { mutableStateOf(false) }
   var showAddVisitDialog by remember { mutableStateOf(false) }
 
+  val lifecycleOwner = LocalLifecycleOwner.current
+
+  // 应用启动或切回前台时，如已开启「自动同步日志」且存在待传日志并联网，静默增量上报一次（不轮询）
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_START) {
+        settingsViewModel.triggerForegroundLogSync()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  LaunchedEffect(currentTab, subScreen) {
+    DiagnosticLogger.info(
+      LogTag.UI,
+      "页面路由切换: tab=${currentTab.name}, subScreen=${subScreen.name}",
+    )
+  }
+
   LaunchedEffect(snackbarMessage) {
     snackbarMessage?.let { msg ->
       snackbarHostState.showSnackbar(msg)
@@ -167,6 +193,7 @@ private fun MedTraceRootApp(
       ) { innerPadding ->
         MedicationInventoryScreen(
           medications = uiState.medications,
+          schedules = uiState.schedules,
           selectedMedicationId = uiState.selectedMedicationId,
           lowStockCount = uiState.lowStockCount,
           onBack = { subScreen = SubScreen.NONE },
@@ -174,6 +201,7 @@ private fun MedTraceRootApp(
           onSelectMedication = viewModel::selectMedication,
           onRestock = viewModel::restockMedication,
           onUpdateMedication = viewModel::updateMedicationField,
+          onUpdateSchedulePlan = viewModel::updateMedicationSchedulePlan,
           onSoftDeleteMedication = viewModel::softDeleteMedication,
           modifier = Modifier.padding(innerPadding),
         )
@@ -304,6 +332,8 @@ private fun MedTraceRootApp(
                   aiContextRangeLabel = label
                 },
                 onClearReportSummary = { aiReportSummary = null },
+                onSavePromptTemplate = settingsViewModel::saveAiPromptTemplate,
+                onResetPromptTemplate = settingsViewModel::resetAiPromptTemplate,
                 onSaveAiAdvice = viewModel::saveAiAdviceFromChat,
                 onOpenSettings = { currentTab = MainTab.PROFILE },
                 onShowMessage = viewModel::showMessage,
@@ -374,10 +404,17 @@ private fun MedTraceRootApp(
   if (showAddMedDialog) {
     AddMedicationDialog(
       drugCatalog = uiState.drugCatalog,
+      existingMedications = uiState.medications,
       onDismiss = { showAddMedDialog = false },
-      onSave = { name, spec, remaining, packSize, lowThreshold, dailyDosage, doseAmount, unit, timeOfDay, mealNote, formType ->
-        viewModel.addMedication(
-          name, spec, remaining, packSize, lowThreshold, dailyDosage, doseAmount, unit, timeOfDay, mealNote, formType
+      onSave = { name, spec, remaining, packSize, lowThreshold, unit, formType, plan ->
+        viewModel.addMedicationWithPlan(
+          name, spec, remaining, packSize, lowThreshold, unit, formType, plan
+        )
+        showAddMedDialog = false
+      },
+      onSaveOneTime = { name, spec, unit, formType, doseAmount, takenTime, note, linkedMedId, syncStock ->
+        viewModel.recordOneTimeMedication(
+          name, spec, unit, formType, doseAmount, takenTime, note, linkedMedId, syncStock
         )
         showAddMedDialog = false
       },
@@ -387,10 +424,13 @@ private fun MedTraceRootApp(
   if (showDoctorOrderDialog) {
     DoctorOrderNoteDialog(
       hospitalHistory = uiState.hospitalHistory,
+      medications = uiState.allMedications,
       onShowMessage = viewModel::showMessage,
       onDismiss = { showDoctorOrderDialog = false },
-      onSave = { title, detail, hospital, department, audioPath, durationSec ->
-        viewModel.addDoctorOrderNote(title, detail, hospital, department, audioPath, durationSec)
+      onSave = { title, detail, hospital, department, audioPath, durationSec, linkedMedicationIds ->
+        viewModel.addDoctorOrderNote(
+          title, detail, hospital, department, audioPath, durationSec, linkedMedicationIds
+        )
         showDoctorOrderDialog = false
       },
     )

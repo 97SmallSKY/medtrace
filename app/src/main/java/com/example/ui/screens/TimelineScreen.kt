@@ -89,8 +89,10 @@ import com.example.data.local.CheckupRecordEntity
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.DoctorOrderEntity
+import com.example.data.local.LinkedMedIds
 import com.example.data.local.MedStatus
 import com.example.data.local.MedicalVisitEntity
+import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationLogEntity
 import com.example.data.local.QuantityFormatter
 import com.example.ui.ReportRange
@@ -302,11 +304,11 @@ fun TimelineScreen(
       uiState.doctorOrders,
       uiState.allCheckups,
       uiState.aiAdvice,
-      uiState.medications,
+      uiState.allMedications,
     ) {
       derivedStateOf {
         val imageByVisit = uiState.allImages.groupBy { it.visitId }
-        val medUnitMap = uiState.medications.associate { it.id to it.unit }
+        val medUnitMap = uiState.allMedications.associate { it.id to it.unit }
         val events = mutableListOf<TimelineEvent>()
 
         uiState.allVisits.forEach { visit ->
@@ -603,6 +605,7 @@ fun TimelineScreen(
         ) { event ->
           TimelineAxisRow(
             event = event,
+            allMedications = uiState.allMedications,
             isPlayingOrder = event is TimelineEvent.OrderNote && playingOrderId == event.order.id,
             isTranscribingOrder = event is TimelineEvent.OrderNote && transcribingOrderId == event.order.id,
             onCardClick = {
@@ -786,6 +789,7 @@ fun TimelineScreen(
     DoctorOrderDetailDialog(
       order = liveOrder,
       hospitalHistory = uiState.hospitalHistory,
+      allMedications = uiState.allMedications,
       isPlaying = playingOrderId == liveOrder.id,
       isTranscribing = transcribingOrderId == liveOrder.id,
       onTogglePlay = {
@@ -912,6 +916,7 @@ private fun AdherenceMiniRing(percent: Float) {
 @Composable
 private fun TimelineAxisRow(
   event: TimelineEvent,
+  allMedications: List<MedicationEntity>,
   isPlayingOrder: Boolean,
   isTranscribingOrder: Boolean,
   onCardClick: () -> Unit,
@@ -947,6 +952,7 @@ private fun TimelineAxisRow(
         is TimelineEvent.OrderNote ->
           OrderTimelineCard(
             order = event.order,
+            allMedications = allMedications,
             isPlaying = isPlayingOrder,
             isTranscribing = isTranscribingOrder,
             onClick = onCardClick,
@@ -1200,15 +1206,22 @@ private fun AiAdviceTimelineCard(advice: AiAdviceEntity, onClick: () -> Unit) {
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OrderTimelineCard(
   order: DoctorOrderEntity,
+  allMedications: List<MedicationEntity>,
   isPlaying: Boolean,
   isTranscribing: Boolean,
   onClick: () -> Unit,
   onTogglePlay: () -> Unit,
   onTranscribe: () -> Unit,
 ) {
+  val linkedMeds =
+    remember(order.linkedMedicationIds, allMedications) {
+      val ids = LinkedMedIds.parse(order.linkedMedicationIds)
+      if (ids.isEmpty()) emptyList() else allMedications.filter { it.id in ids }
+    }
   Surface(
     onClick = onClick,
     modifier = Modifier.fillMaxWidth(),
@@ -1228,6 +1241,20 @@ private fun OrderTimelineCard(
           style = MaterialTheme.typography.labelSmall,
           color = MedTextSecondary,
         )
+      }
+      if (linkedMeds.isNotEmpty()) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          linkedMeds.forEach { med ->
+            BadgeChip(
+              label = if (med.isDeleted) "药品·${med.shortName}（停）" else "药品·${med.shortName}",
+              bg = MedRedSoft,
+              fg = MedRed,
+            )
+          }
+        }
       }
       if (order.detail.isNotBlank()) {
         Text(order.detail, style = MaterialTheme.typography.bodySmall, color = MedTextPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)

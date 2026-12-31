@@ -60,7 +60,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.MedicationEntity
+import com.example.data.local.MedicationScheduleEntity
+import com.example.data.local.MedicationSchedulePlan
 import com.example.data.local.QuantityFormatter
+import com.example.data.local.ScheduleDoseResolver
 import com.example.ui.components.FractionQuickChips
 import com.example.ui.theme.MedBg
 import com.example.ui.theme.MedDivider
@@ -87,6 +90,7 @@ private enum class MedEditField(val title: String, val hint: String, val allowZe
 @Composable
 fun MedicationInventoryScreen(
   medications: List<MedicationEntity>,
+  schedules: List<MedicationScheduleEntity>,
   selectedMedicationId: Long?,
   lowStockCount: Int,
   onBack: () -> Unit,
@@ -94,6 +98,7 @@ fun MedicationInventoryScreen(
   onSelectMedication: (Long) -> Unit,
   onRestock: (MedicationEntity, Double, String?) -> Unit,
   onUpdateMedication: (MedicationEntity, String) -> Unit,
+  onUpdateSchedulePlan: (MedicationEntity, MedicationSchedulePlan) -> Unit,
   onSoftDeleteMedication: (MedicationEntity) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -109,6 +114,7 @@ fun MedicationInventoryScreen(
     }
 
   var editingField by remember { mutableStateOf<Pair<MedicationEntity, MedEditField>?>(null) }
+  var editingScheduleTarget by remember { mutableStateOf<MedicationEntity?>(null) }
   var restockTarget by remember { mutableStateOf<MedicationEntity?>(null) }
   var stopConfirmTarget by remember { mutableStateOf<MedicationEntity?>(null) }
 
@@ -199,11 +205,15 @@ fun MedicationInventoryScreen(
         }
       } else {
         item(key = "hero_${hero.id}", contentType = "hero_card") {
+          val heroSchedules = remember(schedules, hero.id) { schedules.filter { it.medicationId == hero.id } }
           FeaturedMedicationCard(
             medication = hero,
+            scheduleSummary = ScheduleDoseResolver.summarizeMedicationSchedules(heroSchedules, hero.unit),
+            isCourseEnded = ScheduleDoseResolver.isCourseEnded(heroSchedules),
             onEditRemaining = { editingField = hero to MedEditField.REMAINING },
             onEditThreshold = { editingField = hero to MedEditField.THRESHOLD },
             onEditDailyDosage = { editingField = hero to MedEditField.DAILY_DOSAGE },
+            onEditSchedulePlan = { editingScheduleTarget = hero },
             onToggleReminder = { enabled ->
               onUpdateMedication(
                 hero.copy(reminderEnabled = enabled),
@@ -237,8 +247,10 @@ fun MedicationInventoryScreen(
         }
 
         items(items = otherMeds, key = { it.id }, contentType = { "other_med_card" }) { med ->
+          val medSchedules = remember(schedules, med.id) { schedules.filter { it.medicationId == med.id } }
           OtherMedicationCard(
             medication = med,
+            isCourseEnded = ScheduleDoseResolver.isCourseEnded(medSchedules),
             onSelect = { onSelectMedication(med.id) },
             onPlusOneBox = {
               onRestock(
@@ -275,6 +287,19 @@ fun MedicationInventoryScreen(
           }
         onUpdateMedication(updated, "已更新${field.title.removePrefix("修改")}")
         editingField = null
+      },
+    )
+  }
+
+  editingScheduleTarget?.let { med ->
+    val existing = remember(schedules, med.id) { schedules.filter { it.medicationId == med.id } }
+    EditMedicationScheduleDialog(
+      medication = med,
+      existingSchedules = existing,
+      onDismiss = { editingScheduleTarget = null },
+      onSave = { plan ->
+        onUpdateSchedulePlan(med, plan)
+        editingScheduleTarget = null
       },
     )
   }
@@ -325,9 +350,12 @@ fun MedicationInventoryScreen(
 @Composable
 private fun FeaturedMedicationCard(
   medication: MedicationEntity,
+  scheduleSummary: String,
+  isCourseEnded: Boolean,
   onEditRemaining: () -> Unit,
   onEditThreshold: () -> Unit,
   onEditDailyDosage: () -> Unit,
+  onEditSchedulePlan: () -> Unit,
   onToggleReminder: (Boolean) -> Unit,
   onRestockClick: () -> Unit,
   onStopClick: () -> Unit,
@@ -396,12 +424,27 @@ private fun FeaturedMedicationCard(
         }
         Surface(
           shape = RoundedCornerShape(10.dp),
-          color = if (isLow) MedRedSoft else MedGreenSoft,
+          color =
+            when {
+              isCourseEnded -> MedSurfaceMuted
+              isLow -> MedRedSoft
+              else -> MedGreenSoft
+            },
         ) {
           Text(
-            text = if (isLow) stringResource(R.string.label_low_stock) else "余量充足",
+            text =
+              when {
+                isCourseEnded -> "疗程已结束"
+                isLow -> stringResource(R.string.label_low_stock)
+                else -> "余量充足"
+              },
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = if (isLow) MedRed else MedGreenDark,
+            color =
+              when {
+                isCourseEnded -> MedTextSecondary
+                isLow -> MedRed
+                else -> MedGreenDark
+              },
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
           )
         }
@@ -434,6 +477,31 @@ private fun FeaturedMedicationCard(
           onClick = onEditDailyDosage,
           testTag = "inventory_edit_dosage",
         )
+        HorizontalDivider(color = MedDivider.copy(alpha = 0.6f))
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clickable(onClick = onEditSchedulePlan)
+              .padding(vertical = 12.dp)
+              .testTag("inventory_edit_schedule_plan"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = "服药计划（多时段 / 周期变频）", style = MaterialTheme.typography.bodyLarge, color = MedTextPrimary)
+            Text(
+              text = scheduleSummary,
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+              color = MedRed,
+            )
+          }
+          Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "编辑服药计划",
+            tint = MedTextSecondary,
+            modifier = Modifier.size(20.dp),
+          )
+        }
         HorizontalDivider(color = MedDivider.copy(alpha = 0.6f))
         Row(
           modifier = Modifier.fillMaxWidth().height(54.dp),
@@ -579,6 +647,7 @@ private fun EditableDetailRow(
 @Composable
 private fun OtherMedicationCard(
   medication: MedicationEntity,
+  isCourseEnded: Boolean,
   onSelect: () -> Unit,
   onPlusOneBox: () -> Unit,
 ) {
@@ -616,11 +685,26 @@ private fun OtherMedicationCard(
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-          Text(
-            text = medication.name,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = MedTextPrimary,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = medication.name,
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+              color = MedTextPrimary,
+            )
+            if (isCourseEnded) {
+              Surface(shape = RoundedCornerShape(6.dp), color = MedSurfaceMuted) {
+                Text(
+                  text = "疗程已结束",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MedTextSecondary,
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+              }
+            }
+          }
           Text(
             text = "${medication.specification} · 剩余 ${QuantityFormatter.formatWithUnit(medication.remainingCount, medication.unit)} · ${medication.packSize}${medication.unit}/盒",
             style = MaterialTheme.typography.bodySmall,

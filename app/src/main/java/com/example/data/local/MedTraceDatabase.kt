@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
       HospitalHistoryEntity::class,
       DrugCatalogEntity::class,
     ],
-  version = 4,
+  version = 6,
   exportSchema = false,
 )
 abstract class MedTraceDatabase : RoomDatabase() {
@@ -72,6 +72,69 @@ abstract class MedTraceDatabase : RoomDatabase() {
         }
       }
 
+    private val MIGRATION_4_5 =
+      object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL(
+            "ALTER TABLE doctor_orders ADD COLUMN linkedMedicationIds TEXT NOT NULL DEFAULT ''"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN startDate TEXT NOT NULL DEFAULT ''"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN scheduleMode TEXT NOT NULL DEFAULT 'DAILY_FIXED'"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN cycleUnit TEXT NOT NULL DEFAULT 'WEEK'"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN specialDaysCount INTEGER NOT NULL DEFAULT 1"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN specialDoseAmount REAL NOT NULL DEFAULT 1.0"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN regularDoseAmount REAL NOT NULL DEFAULT 0.0"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN distributionMode TEXT NOT NULL DEFAULT 'AUTO_EVEN'"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN manualSpecialOffsets TEXT NOT NULL DEFAULT ''"
+          )
+        }
+      }
+
+    private val MIGRATION_5_6 =
+      object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN courseType TEXT NOT NULL DEFAULT 'LONG_TERM'"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN endDate TEXT NOT NULL DEFAULT ''"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN overdueAlarmEnabled INTEGER NOT NULL DEFAULT 1"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN overdueMode TEXT NOT NULL DEFAULT 'GRACE_MINUTES'"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN overdueGraceMinutes INTEGER NOT NULL DEFAULT 60"
+          )
+          db.execSQL(
+            "ALTER TABLE medication_schedules ADD COLUMN overdueCustomTime TEXT NOT NULL DEFAULT ''"
+          )
+          db.execSQL(
+            "ALTER TABLE drug_catalog ADD COLUMN specsSpecPackList TEXT NOT NULL DEFAULT ''"
+          )
+          db.execSQL(
+            "ALTER TABLE drug_catalog ADD COLUMN category TEXT NOT NULL DEFAULT ''"
+          )
+        }
+      }
+
     fun getInstance(context: Context): MedTraceDatabase =
       instance
         ?: synchronized(this) {
@@ -81,7 +144,7 @@ abstract class MedTraceDatabase : RoomDatabase() {
                 MedTraceDatabase::class.java,
                 "medtrace.db",
               )
-              .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+              .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
               .fallbackToDestructiveMigration(dropAllTables = true)
               .build()
               .also { instance = it }

@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
@@ -14,15 +15,29 @@ private val Context.appMetaDataStore by preferencesDataStore(name = "medtrace_me
 object SeedDataManager {
   private val KEY_INITIALIZED = booleanPreferencesKey("sample_data_initialized_v2")
   private val KEY_IS_SAMPLE_ACTIVE = booleanPreferencesKey("sample_data_active_v2")
+  private val KEY_DRUG_CATALOG_VERSION = intPreferencesKey("drug_catalog_seed_version")
+  private const val CURRENT_CATALOG_VERSION = 2
 
   fun observeIsSampleActive(context: Context): Flow<Boolean> =
     context.appMetaDataStore.data.map { prefs -> prefs[KEY_IS_SAMPLE_ACTIVE] ?: false }
 
-  suspend fun seedIfFirstLaunch(context: Context, db: MedTraceDatabase) {
-    // 本地常见药品词库始终确保预置完成（不受示例健康档案清空影响）
-    if (db.drugCatalogDao().count() == 0) {
-      db.drugCatalogDao().insertAll(DrugCatalogSeed.items)
+  private suspend fun ensureDrugCatalogUpToDate(context: Context, db: MedTraceDatabase) {
+    val prefs = context.appMetaDataStore.data.first()
+    val storedVer = prefs[KEY_DRUG_CATALOG_VERSION] ?: 0
+    if (storedVer < CURRENT_CATALOG_VERSION || db.drugCatalogDao().count() == 0) {
+      db.withTransaction {
+        db.drugCatalogDao().deleteBuiltInDrugs()
+        db.drugCatalogDao().insertAll(DrugCatalogSeed.items)
+      }
+      context.appMetaDataStore.edit {
+        it[KEY_DRUG_CATALOG_VERSION] = CURRENT_CATALOG_VERSION
+      }
     }
+  }
+
+  suspend fun seedIfFirstLaunch(context: Context, db: MedTraceDatabase) {
+    // 本地常见药品词库始终确保升级并预置完成（保留用户自定义药品，不受示例档案清空影响）
+    ensureDrugCatalogUpToDate(context, db)
     val prefs = context.appMetaDataStore.data.first()
     if (prefs[KEY_INITIALIZED] == true) return
     populateSampleArchive(db)
@@ -34,9 +49,7 @@ object SeedDataManager {
 
   suspend fun restoreSampleArchive(context: Context, db: MedTraceDatabase) {
     clearAllData(context, db)
-    if (db.drugCatalogDao().count() == 0) {
-      db.drugCatalogDao().insertAll(DrugCatalogSeed.items)
-    }
+    ensureDrugCatalogUpToDate(context, db)
     populateSampleArchive(db)
     context.appMetaDataStore.edit {
       it[KEY_INITIALIZED] = true

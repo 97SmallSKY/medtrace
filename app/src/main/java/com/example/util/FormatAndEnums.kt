@@ -52,25 +52,124 @@ object MedicalDepartments {
     )
 }
 
-data class FormChoice(val label: String, val storedType: String)
+data class FormChoice(
+  val label: String,
+  val storedType: String,
+  val allowedUnits: List<String>,
+  val specPlaceholder: String,
+)
+
+object CourseType {
+  const val ONE_TIME = "ONE_TIME"
+  const val SHORT_TERM = "SHORT_TERM"
+  const val LONG_TERM = "LONG_TERM"
+
+  fun labelOf(type: String): String =
+    when (type) {
+      ONE_TIME -> "一次性"
+      SHORT_TERM -> "短期疗程"
+      else -> "长期用药"
+    }
+}
+
+object OverdueMode {
+  const val GRACE_MINUTES = "GRACE_MINUTES"
+  const val CUSTOM_TIME = "CUSTOM_TIME"
+}
+
+data class DrugSpecOption(
+  val spec: String,
+  val packSize: Int,
+) {
+  fun displayLabel(unit: String): String = "$spec（$packSize$unit/盒）"
+}
+
+object DrugSpecCodec {
+  /**
+   * 序列化/反序列化多规格列表，格式如 "25 μg|50;50 μg|50;100 μg|50"。
+   */
+  fun parse(raw: String, fallbackSpec: String = "", fallbackPackSize: Int = 14): List<DrugSpecOption> {
+    val parsed =
+      raw
+        .split(";")
+        .mapNotNull { entry ->
+          val trimmed = entry.trim()
+          if (trimmed.isBlank()) return@mapNotNull null
+          val parts = trimmed.split("|")
+          val spec = parts.getOrNull(0)?.trim().orEmpty()
+          if (spec.isBlank()) return@mapNotNull null
+          val pack = parts.getOrNull(1)?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: fallbackPackSize.coerceAtLeast(1)
+          DrugSpecOption(spec = spec, packSize = pack)
+        }
+        .distinctBy { it.spec to it.packSize }
+    if (parsed.isNotEmpty()) return parsed
+    return if (fallbackSpec.isNotBlank()) {
+      listOf(DrugSpecOption(fallbackSpec.trim(), fallbackPackSize.coerceAtLeast(1)))
+    } else {
+      emptyList()
+    }
+  }
+
+  fun encode(options: List<DrugSpecOption>): String =
+    options
+      .filter { it.spec.isNotBlank() }
+      .joinToString(";") { "${it.spec.trim()}|${it.packSize.coerceAtLeast(1)}" }
+}
 
 object MedicationEnums {
   val FORMS: List<FormChoice> =
     listOf(
-      FormChoice("片剂", MedFormType.TABLET),
-      FormChoice("胶囊", MedFormType.CAPSULE),
-      FormChoice("颗粒", MedFormType.PILL),
-      FormChoice("口服液", MedFormType.PILL),
-      FormChoice("滴眼液", MedFormType.PILL),
-      FormChoice("贴剂", MedFormType.PILL),
-      FormChoice("注射剂", MedFormType.PILL),
+      FormChoice("片剂", MedFormType.TABLET, listOf("片"), "如 5 mg/片"),
+      FormChoice("胶囊", MedFormType.CAPSULE, listOf("粒"), "如 0.3 g/粒"),
+      FormChoice("颗粒", MedFormType.GRANULE, listOf("袋", "g"), "如 10 g/袋"),
+      FormChoice("口服液", MedFormType.ORAL_LIQUID, listOf("ml", "支"), "如 10 ml/支"),
+      FormChoice("滴眼液", MedFormType.EYE_DROPS, listOf("滴", "ml"), "如 5 ml/瓶"),
+      FormChoice("贴剂", MedFormType.PATCH, listOf("贴"), "如 40 mg/贴"),
+      FormChoice("注射剂", MedFormType.INJECTION, listOf("支", "ml", "IU"), "如 1.5 ml/支"),
     )
 
-  val UNITS: List<String> = listOf("片", "粒", "袋", "ml", "mg", "支")
+  fun findForm(storedType: String): FormChoice =
+    FORMS.firstOrNull { it.storedType == storedType }
+      ?: when (storedType) {
+        MedFormType.PILL -> FORMS[2] // 兼容旧版 PILL 映射到颗粒
+        else -> FORMS.first()
+      }
 
-  val MEAL_NOTES: List<String> = listOf("饭前", "饭后", "空腹", "随餐", "睡前", "不限")
+  fun labelFor(storedType: String): String = findForm(storedType).label
+
+  fun specPlaceholderFor(storedType: String): String = findForm(storedType).specPlaceholder
+
+  fun allowedUnitsFor(storedType: String): List<String> = findForm(storedType).allowedUnits
+
+  fun defaultUnitFor(storedType: String): String = allowedUnitsFor(storedType).first()
+
+  fun normalizeUnitForForm(storedType: String, currentUnit: String): String {
+    val allowed = allowedUnitsFor(storedType)
+    return if (currentUnit in allowed) currentUnit else allowed.first()
+  }
+
+  val UNITS: List<String> = listOf("片", "粒", "袋", "g", "ml", "支", "滴", "贴", "IU")
+
+  val MEAL_NOTES: List<String> = listOf("不限", "饭前", "饭后", "随餐", "空腹", "睡前")
+
+  fun normalizeMealNote(raw: String): String {
+    val trimmed = raw.trim()
+    return MEAL_NOTES.firstOrNull { it == trimmed }
+      ?: when {
+        trimmed.contains("饭前") || trimmed.contains("餐前") -> "饭前"
+        trimmed.contains("饭后") || trimmed.contains("餐后") -> "饭后"
+        trimmed.contains("空腹") -> "空腹"
+        trimmed.contains("随餐") -> "随餐"
+        trimmed.contains("睡前") -> "睡前"
+        else -> "饭后"
+      }
+  }
 
   val TIME_PRESETS: List<String> = listOf("07:30", "08:00", "12:00", "18:00", "20:00", "22:00")
+
+  val SHORT_TERM_DAY_PRESETS: List<Int> = listOf(3, 5, 7, 10, 14, 21, 30)
+
+  val OVERDUE_GRACE_PRESETS: List<Int> = listOf(30, 60, 90, 120)
 }
 
 object CheckupEnums {

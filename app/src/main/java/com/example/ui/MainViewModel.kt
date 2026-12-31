@@ -1,0 +1,706 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.MedTraceApp
+import com.example.data.config.AppConfig
+import com.example.data.local.AiAdviceEntity
+import com.example.data.local.CheckupRecordEntity
+import com.example.data.local.CheckupStatus
+import com.example.data.local.DateUtils
+import com.example.data.local.DoctorOrderEntity
+import com.example.data.local.DrugCatalogEntity
+import com.example.data.local.HospitalHistoryEntity
+import com.example.data.local.MedFormType
+import com.example.data.local.MedStatus
+import com.example.data.local.MedicalImageEntity
+import com.example.data.local.MedicalVisitEntity
+import com.example.data.local.MedicationEntity
+import com.example.data.local.MedicationLogEntity
+import com.example.data.local.MedicationScheduleEntity
+import com.example.data.local.QuantityFormatter
+import com.example.data.local.SeedDataManager
+import com.example.data.local.VitalRecordEntity
+import com.example.data.local.VitalType
+import com.example.data.remote.AudioTranscriptionClient
+import com.example.reminder.ReminderScheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class DayStripItem(
+  val dateIso: String,
+  val weekdayLabel: String,
+  val dayNumber: Int,
+  val isToday: Boolean,
+  val isSelected: Boolean,
+  val allCompleted: Boolean,
+  val hasMissedOrSkipped: Boolean,
+  val hasLogs: Boolean,
+)
+
+sealed interface TodayItem {
+  val key: String
+  val timeOfDay: String
+  val title: String
+  val subtitle: String
+
+  data class MedItem(
+    val log: MedicationLogEntity,
+    val remainingCount: Double?,
+    val lowStockThreshold: Double,
+    val unit: String,
+    val isVirtualUnrecorded: Boolean = false,
+  ) : TodayItem {
+    override val key: String =
+      if (isVirtualUnrecorded) "vmed_${log.scheduleId}_${log.scheduledDate}" else "med_${log.id}"
+    override val timeOfDay: String = log.scheduledTimeOfDay
+    override val title: String = log.medicationNameSnapshot
+    override val subtitle: String =
+      "${log.specSnapshot} · ${QuantityFormatter.format(log.doseAmount)} $unit · ${log.doseNoteSnapshot}"
+    val isLowStock: Boolean = remainingCount != null && remainingCount <= lowStockThreshold
+  }
+
+  data class CheckupItem(val checkup: CheckupRecordEntity) : TodayItem {
+    override val key: String = "checkup_${checkup.id}"
+    override val timeOfDay: String = checkup.scheduledTime
+    override val title: String = checkup.title
+    override val subtitle: String = "${checkup.hospital} · ${checkup.location}"
+  }
+}
+
+data class TodayTimeGroup(
+  val timeOfDay: String,
+  val items: List<TodayItem>,
+) {
+  val allDone: Boolean
+    get() =
+      items.all { item ->
+        when (item) {
+          is TodayItem.MedItem ->
+            !item.isVirtualUnrecorded &&
+              (item.log.status == MedStatus.TAKEN ||
+                item.log.status == MedStatus.DELAYED ||
+                item.log.status == MedStatus.SKIPPED)
+          is TodayItem.CheckupItem -> item.checkup.status != CheckupStatus.UPCOMING
+        }
+      }
+}
+
+data class TodayUiState(
+  val todayIso: String = DateUtils.todayIso(),
+  val selectedDateIso: String = DateUtils.todayIso(),
+  val headerDateLabel: String = DateUtils.formatHeaderDate(),
+  val weekStrip: List<DayStripItem> = emptyList(),
+  val groups: List<TodayTimeGroup> = emptyList(),
+  val medications: List<MedicationEntity> = emptyList(),
+  val schedules: List<MedicationScheduleEntity> = emptyList(),
+  val lowStockCount: Int = 0,
+  val selectedMedicationId: Long? = null,
+  val isSampleDataActive: Boolean = false,
+  val allLogs: List<MedicationLogEntity> = emptyList(),
+  val allVisits: List<MedicalVisitEntity> = emptyList(),
+  val allImages: List<MedicalImageEntity> = emptyList(),
+  val doctorOrders: List<DoctorOrderEntity> = emptyList(),
+  val allCheckups: List<CheckupRecordEntity> = emptyList(),
+  val aiAdvice: List<AiAdviceEntity> = emptyList(),
+  val bpVitals: List<VitalRecordEntity> = emptyList(),
+  val glucoseVitals: List<VitalRecordEntity> = emptyList(),
+  val hospitalHistory: List<HospitalHistoryEntity> = emptyList(),
+  val drugCatalog: List<DrugCatalogEntity> = emptyList(),
+) {
+  val isViewingToday: Boolean
+    get() = selectedDateIso == todayIso
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+  private val app = application as MedTraceApp
+  private val repository = app.container.repository
+  private val database = app.container.database
+
+  private val todayIso = DateUtils.todayIso()
+  private val _selectedDateIso = MutableStateFlow(todayIso)
+  private val _selectedMedId = MutableStateFlow<Long?>(null)
+  private val _snackbarMessage = MutableStateFlow<String?>(null)
+  val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+  private val _transcribingOrderId = MutableStateFlow<Long?>(null)
+  val transcribingOrderId: StateFlow<Long?> = _transcribingOrderId.asStateFlow()
+
+  private val archiveFlow =
+    combine(
+      repository.allVisits,
+      repository.allImages,
+      repository.allDoctorOrders,
+      repository.allCheckups,
+      SeedDataManager.observeIsSampleActive(application),
+    ) { visits, images, orders, checkups, sampleActive ->
+      ArchiveBundle(visits, images, orders, checkups, sampleActive)
+    }
+
+  private val vitalsAndDictFlow =
+    combine(
+      repository.observeVitals(VitalType.BLOOD_PRESSURE),
+      repository.observeVitals(VitalType.BLOOD_GLUCOSE),
+      repository.recentHospitals,
+      repository.drugCatalog,
+      repository.allAiAdvice,
+    ) { bp, glucose, hospitals, catalog, advice ->
+      VitalsAndDict(bp, glucose, hospitals, catalog, advice)
+    }
+
+  private val coreFlow =
+    combine(
+      repository.activeMedications,
+      repository.activeSchedules,
+      repository.allLogs,
+      _selectedDateIso,
+      _selectedMedId,
+    ) { meds, schedules, allLogs, selectedDate, selectedMedId ->
+      CoreBundle(meds, schedules, allLogs, selectedDate, selectedMedId)
+    }
+
+  val uiState: StateFlow<TodayUiState> =
+    combine(coreFlow, archiveFlow, vitalsAndDictFlow) { core, archive, vd ->
+      val medMap = core.meds.associateBy { it.id }
+
+      // Top 7-day capsule strip (past 6 days + today), dynamically recomputed when any log changes
+      val weekStrip =
+        (-6..0).map { offset ->
+          val iso = DateUtils.offsetDaysIso(offset)
+          val dayLogs = core.allLogs.filter { it.scheduledDate == iso }
+          val hasLogs = dayLogs.isNotEmpty()
+          val allTaken =
+            hasLogs && dayLogs.all { it.status == MedStatus.TAKEN }
+          val hasOther =
+            dayLogs.any {
+              it.status == MedStatus.DELAYED ||
+                it.status == MedStatus.SKIPPED ||
+                it.status == MedStatus.MISSED ||
+                (it.status == MedStatus.PENDING && offset < 0)
+            }
+          DayStripItem(
+            dateIso = iso,
+            weekdayLabel = DateUtils.weekdayShortLabel(offset),
+            dayNumber = DateUtils.dayOfMonthNumber(offset),
+            isToday = offset == 0,
+            isSelected = iso == core.selectedDate,
+            allCompleted = allTaken,
+            hasMissedOrSkipped = hasOther,
+            hasLogs = hasLogs,
+          )
+        }
+
+      // Logs for currently selected date + dynamic "未记录" backfill synthesis for missing schedules
+      val dateLogs = core.allLogs.filter { it.scheduledDate == core.selectedDate }
+      val coveredScheduleIds = dateLogs.mapNotNull { it.scheduleId }.toSet()
+      val isPastDate = core.selectedDate < todayIso
+
+      val medItems = buildList {
+        dateLogs.forEach { log ->
+          val med = log.medicationId?.let { medMap[it] }
+          add(
+            TodayItem.MedItem(
+              log = log,
+              remainingCount = med?.remainingCount,
+              lowStockThreshold = med?.lowStockThreshold ?: 10.0,
+              unit = med?.unit ?: "片",
+              isVirtualUnrecorded = false,
+            )
+          )
+        }
+
+        // 若某天当时未打开 App 导致缺少日志，依据有效计划动态展示为「未记录」，支持直接补录
+        if (isPastDate || core.selectedDate == todayIso) {
+          core.schedules
+            .filter { it.enabled && it.id !in coveredScheduleIds }
+            .forEach { schedule ->
+              val med = medMap[schedule.medicationId] ?: return@forEach
+              val virtualLog =
+                MedicationLogEntity(
+                  id = 0L,
+                  scheduleId = schedule.id,
+                  medicationId = med.id,
+                  medicationNameSnapshot = med.name,
+                  shortNameSnapshot = med.shortName,
+                  specSnapshot = med.specification,
+                  doseNoteSnapshot = schedule.mealNote,
+                  doseAmount = schedule.doseAmount,
+                  scheduledDate = core.selectedDate,
+                  scheduledTimeOfDay = schedule.timeOfDay,
+                  scheduledAt = DateUtils.epochForIsoAndTime(core.selectedDate, schedule.timeOfDay),
+                  status = if (isPastDate) MedStatus.MISSED else MedStatus.PENDING,
+                )
+              add(
+                TodayItem.MedItem(
+                  log = virtualLog,
+                  remainingCount = med.remainingCount,
+                  lowStockThreshold = med.lowStockThreshold,
+                  unit = med.unit,
+                  isVirtualUnrecorded = true,
+                )
+              )
+            }
+        }
+      }
+
+      val dateCheckups =
+        archive.checkups
+          .filter { it.scheduledDate == core.selectedDate }
+          .map { TodayItem.CheckupItem(it) }
+
+      val groups =
+        (medItems + dateCheckups)
+          .groupBy { it.timeOfDay }
+          .toSortedMap()
+          .map { (time, items) -> TodayTimeGroup(time, items) }
+
+      val lowStockCount = core.meds.count { it.remainingCount <= it.lowStockThreshold }
+      val effectiveSelectedId =
+        core.selectedMedId?.takeIf { id -> core.meds.any { it.id == id } }
+          ?: core.meds.firstOrNull()?.id
+
+      TodayUiState(
+        todayIso = todayIso,
+        selectedDateIso = core.selectedDate,
+        headerDateLabel = DateUtils.formatHeaderDateFromIso(core.selectedDate),
+        weekStrip = weekStrip,
+        groups = groups,
+        medications = core.meds,
+        schedules = core.schedules,
+        lowStockCount = lowStockCount,
+        selectedMedicationId = effectiveSelectedId,
+        isSampleDataActive = archive.sampleActive,
+        allLogs = core.allLogs,
+        allVisits = archive.visits,
+        allImages = archive.images,
+        doctorOrders = archive.orders,
+        allCheckups = archive.checkups,
+        aiAdvice = vd.aiAdvice,
+        bpVitals = vd.bp,
+        glucoseVitals = vd.glucose,
+        hospitalHistory = vd.hospitals,
+        drugCatalog = vd.catalog,
+      )
+    }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = TodayUiState(),
+      )
+
+  fun clearSnackbar() {
+    _snackbarMessage.value = null
+  }
+
+  fun showMessage(msg: String) {
+    _snackbarMessage.value = msg
+  }
+
+  fun selectDate(iso: String) {
+    _selectedDateIso.value = iso
+  }
+
+  fun goToToday() {
+    _selectedDateIso.value = todayIso
+  }
+
+  fun selectMedication(id: Long) {
+    _selectedMedId.value = id
+  }
+
+  fun toggleMedicationItem(item: TodayItem.MedItem, syncStock: Boolean = true) {
+    val nextStatus =
+      if (!item.isVirtualUnrecorded && item.log.status == MedStatus.TAKEN) MedStatus.PENDING
+      else MedStatus.TAKEN
+    saveMedicationLogStatus(
+      item = item,
+      newStatus = nextStatus,
+      actualTimeOfDay = item.log.scheduledTimeOfDay,
+      note = item.log.note,
+      syncStock = syncStock,
+    )
+  }
+
+  fun saveMedicationLogStatus(
+    item: TodayItem.MedItem,
+    newStatus: String,
+    actualTimeOfDay: String?,
+    note: String,
+    syncStock: Boolean,
+  ) {
+    viewModelScope.launch {
+      repository.upsertMedicationLogStatus(
+        existingLogId = if (item.isVirtualUnrecorded) null else item.log.id,
+        scheduleId = item.log.scheduleId,
+        medicationId = item.log.medicationId,
+        medicationName = item.log.medicationNameSnapshot,
+        shortName = item.log.shortNameSnapshot,
+        spec = item.log.specSnapshot,
+        doseNote = item.log.doseNoteSnapshot,
+        doseAmount = item.log.doseAmount,
+        scheduledDate = item.log.scheduledDate,
+        scheduledTimeOfDay = item.log.scheduledTimeOfDay,
+        newStatus = newStatus,
+        actualTimeOfDay = actualTimeOfDay,
+        note = note,
+        syncStock = syncStock,
+      )
+      val stockSuffix = if (syncStock) "（已同步更新库存）" else "（未改动当前库存）"
+      _snackbarMessage.value =
+        when (newStatus) {
+          MedStatus.TAKEN -> "已标记为已服$stockSuffix"
+          MedStatus.DELAYED -> "已标记为推迟服用$stockSuffix"
+          MedStatus.SKIPPED -> "已标记为跳过$stockSuffix"
+          MedStatus.MISSED -> "已标记为漏服$stockSuffix"
+          else -> "已更新记录状态$stockSuffix"
+        }
+    }
+  }
+
+  fun toggleCheckup(checkup: CheckupRecordEntity) {
+    val next =
+      if (checkup.status == CheckupStatus.DONE) CheckupStatus.UPCOMING else CheckupStatus.DONE
+    viewModelScope.launch { repository.setCheckupStatus(checkup.id, next) }
+  }
+
+  fun confirmGroupAll(group: TodayTimeGroup, syncStock: Boolean = true) {
+    viewModelScope.launch {
+      val medPairs =
+        group.items
+          .filterIsInstance<TodayItem.MedItem>()
+          .map { it.log to it.isVirtualUnrecorded }
+      val checkupIds = group.items.filterIsInstance<TodayItem.CheckupItem>().map { it.checkup.id }
+      repository.confirmAllForDate(medPairs, checkupIds, syncStock = syncStock)
+      _snackbarMessage.value = "已确认 ${group.timeOfDay} 组全部待办"
+    }
+  }
+
+  fun restockMedication(med: MedicationEntity, addAmount: Double, label: String? = null) {
+    if (addAmount <= 0.0) return
+    viewModelScope.launch {
+      repository.adjustMedicationStock(med.id, addAmount)
+      val formatted = QuantityFormatter.formatWithUnit(addAmount, med.unit)
+      _snackbarMessage.value = label ?: "${med.shortName} 已补货 +$formatted"
+    }
+  }
+
+  fun updateMedicationField(updated: MedicationEntity, hint: String) {
+    viewModelScope.launch {
+      repository.updateMedication(updated)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _snackbarMessage.value = hint
+    }
+  }
+
+  fun softDeleteMedication(med: MedicationEntity) {
+    viewModelScope.launch {
+      repository.softDeleteMedication(med.id)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _snackbarMessage.value = "已停用 ${med.name}（历史服药记录已保留）"
+    }
+  }
+
+  fun addMedication(
+    name: String,
+    spec: String,
+    remaining: Double,
+    packSize: Int,
+    lowThreshold: Double,
+    dailyDosage: Double,
+    doseAmount: Double,
+    unit: String,
+    timeOfDay: String,
+    mealNote: String,
+    formType: String = MedFormType.TABLET,
+  ) {
+    viewModelScope.launch {
+      val id =
+        repository.addMedicationWithSchedule(
+          name = name,
+          spec = spec,
+          remaining = remaining,
+          packSize = packSize,
+          lowThreshold = lowThreshold,
+          dailyDosage = dailyDosage,
+          doseAmount = doseAmount,
+          unit = unit,
+          timeOfDay = timeOfDay,
+          mealNote = mealNote,
+          formType = formType,
+        )
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _selectedMedId.value = id
+      _snackbarMessage.value = "已添加药品「$name」并沉淀至本地词库"
+    }
+  }
+
+  fun addDoctorOrderNote(
+    title: String,
+    detail: String,
+    hospital: String,
+    department: String,
+    audioLocalPath: String?,
+    audioDurationSec: Int,
+  ) {
+    viewModelScope.launch {
+      repository.addDoctorOrderNote(title, detail, hospital, department, audioLocalPath, audioDurationSec)
+      _snackbarMessage.value =
+        if (audioLocalPath != null) "已保存医嘱与本地录音「$title」"
+        else "已保存医嘱与问诊记录「$title」"
+    }
+  }
+
+  fun addCheckup(
+    title: String,
+    hospital: String,
+    location: String,
+    time: String,
+    reminderLeadMinutes: Int = 0,
+  ) {
+    viewModelScope.launch {
+      repository.addCheckup(
+        title = title,
+        hospital = hospital,
+        location = location,
+        scheduledDate = _selectedDateIso.value,
+        scheduledTime = time,
+        reminderLeadMinutes = reminderLeadMinutes,
+      )
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _snackbarMessage.value = "已创建检查计划「$title」"
+    }
+  }
+
+  fun updateCheckup(checkup: CheckupRecordEntity) {
+    viewModelScope.launch {
+      repository.updateCheckup(checkup)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _snackbarMessage.value = "已更新检查记录「${checkup.title}」"
+    }
+  }
+
+  fun deleteCheckup(id: Long) {
+    viewModelScope.launch {
+      repository.deleteCheckup(id)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _snackbarMessage.value = "已删除该检查记录"
+    }
+  }
+
+  fun updateDoctorOrder(order: DoctorOrderEntity) {
+    viewModelScope.launch {
+      repository.updateDoctorOrder(order)
+      _snackbarMessage.value = "已更新医嘱记录「${order.title}」"
+    }
+  }
+
+  fun deleteDoctorOrder(id: Long) {
+    viewModelScope.launch {
+      repository.deleteDoctorOrder(id)
+      _snackbarMessage.value = "已删除该医嘱记录"
+    }
+  }
+
+  fun addManualVisit(hospital: String, department: String, diagnosis: String, advice: String) {
+    viewModelScope.launch {
+      repository.addManualVisit(hospital, department, diagnosis, advice)
+      _snackbarMessage.value = "已补录就诊记录并写入时间线"
+    }
+  }
+
+  fun updateVisit(visit: MedicalVisitEntity) {
+    viewModelScope.launch {
+      repository.updateVisit(visit)
+      _snackbarMessage.value = "已更新就诊记录"
+    }
+  }
+
+  fun deleteVisit(id: Long) {
+    viewModelScope.launch {
+      repository.deleteVisit(id)
+      _snackbarMessage.value = "已删除该就诊记录"
+    }
+  }
+
+  fun updateAiAdvice(advice: AiAdviceEntity) {
+    viewModelScope.launch {
+      repository.updateAiAdvice(advice)
+      _snackbarMessage.value = "已更新 AI 建议记录"
+    }
+  }
+
+  fun deleteAiAdvice(id: Long) {
+    viewModelScope.launch {
+      repository.deleteAiAdvice(id)
+      _snackbarMessage.value = "已删除该 AI 建议记录"
+    }
+  }
+
+  fun saveOcrVisit(
+    visit: MedicalVisitEntity,
+    images: List<MedicalImageEntity>,
+    linkedCheckup: CheckupRecordEntity?,
+    onDone: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      repository.saveOcrVisitArchive(visit, images, linkedCheckup)
+      if (linkedCheckup != null) {
+        ReminderScheduler.scheduleAllActiveReminders(app, database)
+      }
+      _snackbarMessage.value =
+        if (linkedCheckup != null) "已归档病历并创建关联复查提醒"
+        else "已归档病历到时间线"
+      onDone()
+    }
+  }
+
+  fun updateDoctorOrderTranscript(orderId: Long, transcript: String) {
+    viewModelScope.launch {
+      repository.updateDoctorOrderTranscript(orderId, transcript)
+      _snackbarMessage.value = "已更新录音转写文字"
+    }
+  }
+
+  fun transcribeDoctorOrder(
+    order: DoctorOrderEntity,
+    config: AppConfig,
+    onUnconfigured: () -> Unit,
+  ) {
+    val path = order.audioLocalPath
+    if (path.isNullOrBlank()) {
+      _snackbarMessage.value = "该医嘱暂无本地录音文件"
+      return
+    }
+    if (!config.isAiConfigured) {
+      onUnconfigured()
+      return
+    }
+    if (_transcribingOrderId.value != null) {
+      _snackbarMessage.value = "正在转写另一条录音，请稍候"
+      return
+    }
+    _transcribingOrderId.value = order.id
+    viewModelScope.launch {
+      try {
+        val result = AudioTranscriptionClient.transcribeAudio(config, path)
+        result
+          .onSuccess { transcript ->
+            repository.updateDoctorOrderTranscript(order.id, transcript)
+            _snackbarMessage.value = "录音转写完成，已保存至医嘱详情"
+          }
+          .onFailure { err ->
+            _snackbarMessage.value = err.message ?: "录音转写失败，请检查自建 AI 接口"
+          }
+      } finally {
+        _transcribingOrderId.value = null
+      }
+    }
+  }
+
+  fun saveAiAdviceFromChat(
+    questionSummary: String,
+    adviceBody: String,
+    sourceLabel: String = "AI 问诊",
+  ) {
+    viewModelScope.launch {
+      repository.addAiAdvice(
+        questionSummary = questionSummary,
+        adviceBody = adviceBody,
+        sourceLabel = sourceLabel,
+      )
+      _snackbarMessage.value = "已保存为时间线 AI 建议"
+    }
+  }
+
+  fun addVitalRecord(
+    type: String,
+    primaryValue: Float,
+    secondaryValue: Float?,
+    heartRate: Int?,
+    scene: String,
+    extraNote: String,
+  ) {
+    val combinedNote =
+      listOf(scene.trim(), extraNote.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
+    viewModelScope.launch {
+      repository.addVitalRecord(type, primaryValue, secondaryValue, heartRate, combinedNote)
+      _snackbarMessage.value =
+        if (type == VitalType.BLOOD_PRESSURE) "已记录血压（$scene）" else "已记录血糖（$scene）"
+    }
+  }
+
+  fun saveExistingLogStatus(
+    log: MedicationLogEntity,
+    newStatus: String,
+    actualTimeOfDay: String?,
+    note: String,
+    syncStock: Boolean,
+  ) {
+    viewModelScope.launch {
+      repository.upsertMedicationLogStatus(
+        existingLogId = log.id,
+        scheduleId = log.scheduleId,
+        medicationId = log.medicationId,
+        medicationName = log.medicationNameSnapshot,
+        shortName = log.shortNameSnapshot,
+        spec = log.specSnapshot,
+        doseNote = log.doseNoteSnapshot,
+        doseAmount = log.doseAmount,
+        scheduledDate = log.scheduledDate,
+        scheduledTimeOfDay = log.scheduledTimeOfDay,
+        newStatus = newStatus,
+        actualTimeOfDay = actualTimeOfDay,
+        note = note,
+        syncStock = syncStock,
+      )
+      val stockSuffix = if (syncStock) "（已同步库存）" else "（未改库存）"
+      _snackbarMessage.value = "已更新 ${log.shortNameSnapshot} 打卡记录$stockSuffix"
+    }
+  }
+
+  fun clearSampleData() {
+    viewModelScope.launch(Dispatchers.IO) {
+      SeedDataManager.clearAllData(getApplication(), database)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _snackbarMessage.value = "已清空全部示例健康档案"
+    }
+  }
+
+  fun restoreSampleData() {
+    viewModelScope.launch(Dispatchers.IO) {
+      SeedDataManager.restoreSampleArchive(getApplication(), database)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _snackbarMessage.value = "已恢复示例健康档案"
+    }
+  }
+
+  private data class CoreBundle(
+    val meds: List<MedicationEntity>,
+    val schedules: List<MedicationScheduleEntity>,
+    val allLogs: List<MedicationLogEntity>,
+    val selectedDate: String,
+    val selectedMedId: Long?,
+  )
+
+  private data class ArchiveBundle(
+    val visits: List<MedicalVisitEntity>,
+    val images: List<MedicalImageEntity>,
+    val orders: List<DoctorOrderEntity>,
+    val checkups: List<CheckupRecordEntity>,
+    val sampleActive: Boolean,
+  )
+
+  private data class VitalsAndDict(
+    val bp: List<VitalRecordEntity>,
+    val glucose: List<VitalRecordEntity>,
+    val hospitals: List<HospitalHistoryEntity>,
+    val catalog: List<DrugCatalogEntity>,
+    val aiAdvice: List<AiAdviceEntity>,
+  )
+}

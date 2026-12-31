@@ -1,0 +1,483 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.EventAvailable
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.AdherenceSummary
+import com.example.ui.AiConsultationViewModel
+import com.example.ui.MainViewModel
+import com.example.ui.SettingsViewModel
+import com.example.ui.screens.AddCheckupDialog
+import com.example.ui.screens.AddManualVisitDialog
+import com.example.ui.screens.AddMedicationDialog
+import com.example.ui.screens.AdherenceReportScreen
+import com.example.ui.screens.AiConsultationScreen
+import com.example.ui.screens.DoctorOrderNoteDialog
+import com.example.ui.screens.MedicationInventoryScreen
+import com.example.ui.screens.ProfileSettingsScreen
+import com.example.ui.screens.QuickRecordBottomSheet
+import com.example.ui.screens.QuickRecordOption
+import com.example.ui.screens.TimelineScreen
+import com.example.ui.screens.TodayScreen
+import com.example.ui.screens.VisitOcrReviewScreen
+import com.example.ui.theme.MedBg
+import com.example.ui.theme.MedDivider
+import com.example.ui.theme.MedRed
+import com.example.ui.theme.MedRedSoft
+import com.example.ui.theme.MedSurface
+import com.example.ui.theme.MedTextSecondary
+import com.example.ui.theme.MedTraceTheme
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    setContent {
+      MedTraceTheme {
+        MedTraceRootApp()
+      }
+    }
+  }
+}
+
+private enum class MainTab(
+  val labelRes: Int,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val testTag: String,
+) {
+  TODAY(R.string.nav_today, Icons.Rounded.EventAvailable, Icons.Outlined.EventAvailable, "nav_today"),
+  TIMELINE(R.string.nav_timeline, Icons.Rounded.Timeline, Icons.Outlined.Timeline, "nav_timeline"),
+  AI(R.string.nav_ai, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
+  PROFILE(R.string.nav_profile, Icons.Rounded.Person, Icons.Outlined.Person, "nav_profile"),
+}
+
+private enum class SubScreen {
+  NONE,
+  INVENTORY,
+  ADHERENCE_REPORT,
+  OCR_VISIT,
+}
+
+@Composable
+private fun MedTraceRootApp(
+  viewModel: MainViewModel = viewModel(),
+  settingsViewModel: SettingsViewModel = viewModel(),
+  aiViewModel: AiConsultationViewModel = viewModel(),
+) {
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+  val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+  val settingsFeedback by settingsViewModel.feedbackMessage.collectAsStateWithLifecycle()
+  val transcribingOrderId by viewModel.transcribingOrderId.collectAsStateWithLifecycle()
+  val snackbarHostState = remember { SnackbarHostState() }
+
+  var currentTab by remember { mutableStateOf(MainTab.TODAY) }
+  var subScreen by remember { mutableStateOf(SubScreen.NONE) }
+  var showQuickRecordSheet by remember { mutableStateOf(false) }
+  var showTranscribeUnconfiguredDialog by remember { mutableStateOf(false) }
+
+  var aiContextDaysLimit by remember { mutableStateOf<Int?>(30) }
+  var aiContextRangeLabel by remember { mutableStateOf("近 30 天") }
+  var aiReportSummary by remember { mutableStateOf<AdherenceSummary?>(null) }
+
+  var showAddMedDialog by remember { mutableStateOf(false) }
+  var showDoctorOrderDialog by remember { mutableStateOf(false) }
+  var showAddCheckupDialog by remember { mutableStateOf(false) }
+  var showAddVisitDialog by remember { mutableStateOf(false) }
+
+  LaunchedEffect(snackbarMessage) {
+    snackbarMessage?.let { msg ->
+      snackbarHostState.showSnackbar(msg)
+      viewModel.clearSnackbar()
+    }
+  }
+
+  LaunchedEffect(settingsFeedback) {
+    settingsFeedback?.let { msg ->
+      snackbarHostState.showSnackbar(msg)
+      settingsViewModel.clearFeedback()
+    }
+  }
+
+  when (subScreen) {
+    SubScreen.INVENTORY -> {
+      BackHandler { subScreen = SubScreen.NONE }
+      Scaffold(
+        containerColor = MedBg,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+      ) { innerPadding ->
+        MedicationInventoryScreen(
+          medications = uiState.medications,
+          selectedMedicationId = uiState.selectedMedicationId,
+          lowStockCount = uiState.lowStockCount,
+          onBack = { subScreen = SubScreen.NONE },
+          onAddMedicationClick = { showAddMedDialog = true },
+          onSelectMedication = viewModel::selectMedication,
+          onRestock = viewModel::restockMedication,
+          onUpdateMedication = viewModel::updateMedicationField,
+          onSoftDeleteMedication = viewModel::softDeleteMedication,
+          modifier = Modifier.padding(innerPadding),
+        )
+      }
+    }
+
+    SubScreen.ADHERENCE_REPORT -> {
+      BackHandler { subScreen = SubScreen.NONE }
+      Scaffold(
+        containerColor = MedBg,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+      ) { innerPadding ->
+        AdherenceReportScreen(
+          uiState = uiState,
+          onBack = { subScreen = SubScreen.NONE },
+          onAskAiWithReport = { summary ->
+            aiReportSummary = summary
+            subScreen = SubScreen.NONE
+            currentTab = MainTab.AI
+            viewModel.showMessage("已携带「${summary.rangeLabel}」依从率 ${summary.formattedRate} 报告跳转 AI 问诊")
+          },
+          onAddVital = viewModel::addVitalRecord,
+          onShowMessage = viewModel::showMessage,
+          modifier = Modifier.padding(innerPadding),
+        )
+      }
+    }
+
+    SubScreen.OCR_VISIT -> {
+      BackHandler { subScreen = SubScreen.NONE }
+      Scaffold(
+        containerColor = MedBg,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+      ) { innerPadding ->
+        VisitOcrReviewScreen(
+          config = settingsState.config,
+          hospitalHistory = uiState.hospitalHistory,
+          onBack = { subScreen = SubScreen.NONE },
+          onOpenSettings = {
+            subScreen = SubScreen.NONE
+            currentTab = MainTab.PROFILE
+          },
+          onSaveArchive = { visit, images, linkedCheckup ->
+            viewModel.saveOcrVisit(visit, images, linkedCheckup) {
+              subScreen = SubScreen.NONE
+              currentTab = MainTab.TIMELINE
+            }
+          },
+          onShowMessage = viewModel::showMessage,
+          modifier = Modifier.padding(innerPadding),
+        )
+      }
+    }
+
+    SubScreen.NONE -> {
+      Scaffold(
+        containerColor = MedBg,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+          MedTraceBottomBar(
+            currentTab = currentTab,
+            onTabSelected = { currentTab = it },
+          )
+        },
+      ) { innerPadding ->
+        Box(
+          modifier =
+            Modifier.fillMaxSize()
+              .padding(innerPadding)
+              .statusBarsPadding()
+        ) {
+          when (currentTab) {
+            MainTab.TODAY ->
+              TodayScreen(
+                uiState = uiState,
+                onSelectDate = viewModel::selectDate,
+                onGoToToday = viewModel::goToToday,
+                onOpenInventory = { subScreen = SubScreen.INVENTORY },
+                onOpenQuickRecord = { showQuickRecordSheet = true },
+                onToggleMed = viewModel::toggleMedicationItem,
+                onSaveMedStatus = viewModel::saveMedicationLogStatus,
+                onToggleCheckup = { viewModel.toggleCheckup(it.checkup) },
+                onConfirmGroupAll = viewModel::confirmGroupAll,
+                onRestoreSampleData = viewModel::restoreSampleData,
+              )
+            MainTab.TIMELINE ->
+              TimelineScreen(
+                uiState = uiState,
+                transcribingOrderId = transcribingOrderId,
+                onOpenAdherenceReport = { subScreen = SubScreen.ADHERENCE_REPORT },
+                onLaunchAiWithContext = { daysLimit, rangeLabel, count ->
+                  aiContextDaysLimit = daysLimit
+                  aiContextRangeLabel = rangeLabel
+                  currentTab = MainTab.AI
+                  viewModel.showMessage("已携带$rangeLabel $count 条事件跳转 AI 问诊")
+                },
+                onUpdateVisit = viewModel::updateVisit,
+                onDeleteVisit = viewModel::deleteVisit,
+                onUpdateDoctorOrder = viewModel::updateDoctorOrder,
+                onDeleteDoctorOrder = viewModel::deleteDoctorOrder,
+                onTranscribeOrder = { order ->
+                  viewModel.transcribeDoctorOrder(
+                    order = order,
+                    config = settingsState.config,
+                    onUnconfigured = { showTranscribeUnconfiguredDialog = true },
+                  )
+                },
+                onUpdateCheckup = viewModel::updateCheckup,
+                onDeleteCheckup = viewModel::deleteCheckup,
+                onUpdateAiAdvice = viewModel::updateAiAdvice,
+                onDeleteAiAdvice = viewModel::deleteAiAdvice,
+                onSaveMedLogStatus = viewModel::saveExistingLogStatus,
+                onShowMessage = viewModel::showMessage,
+              )
+            MainTab.AI ->
+              AiConsultationScreen(
+                uiState = uiState,
+                config = settingsState.config,
+                aiViewModel = aiViewModel,
+                contextDaysLimit = aiContextDaysLimit,
+                contextRangeLabel = aiContextRangeLabel,
+                reportSummary = aiReportSummary,
+                onChangeContextRange = { days, label ->
+                  aiContextDaysLimit = days
+                  aiContextRangeLabel = label
+                },
+                onClearReportSummary = { aiReportSummary = null },
+                onSaveAiAdvice = viewModel::saveAiAdviceFromChat,
+                onOpenSettings = { currentTab = MainTab.PROFILE },
+                onShowMessage = viewModel::showMessage,
+              )
+            MainTab.PROFILE ->
+              ProfileSettingsScreen(
+                todayState = uiState,
+                settingsState = settingsState,
+                settingsViewModel = settingsViewModel,
+                onClearSampleData = viewModel::clearSampleData,
+                onRestoreSampleData = viewModel::restoreSampleData,
+                onShowMessage = viewModel::showMessage,
+              )
+          }
+        }
+      }
+    }
+  }
+
+  if (showQuickRecordSheet) {
+    QuickRecordBottomSheet(
+      onDismiss = { showQuickRecordSheet = false },
+      onSelectOption = { option ->
+        showQuickRecordSheet = false
+        when (option) {
+          QuickRecordOption.OCR_VISIT -> subScreen = SubScreen.OCR_VISIT
+          QuickRecordOption.MANUAL_VISIT -> showAddVisitDialog = true
+          QuickRecordOption.DOCTOR_ORDER -> showDoctorOrderDialog = true
+          QuickRecordOption.CHECKUP_PLAN -> showAddCheckupDialog = true
+          QuickRecordOption.ADD_MEDICATION -> showAddMedDialog = true
+        }
+      },
+    )
+  }
+
+  if (showTranscribeUnconfiguredDialog) {
+    AlertDialog(
+      onDismissRequest = { showTranscribeUnconfiguredDialog = false },
+      containerColor = MedSurface,
+      shape = RoundedCornerShape(24.dp),
+      title = { Text("尚未配置 AI 服务器接口", style = MaterialTheme.typography.titleMedium) },
+      text = {
+        Text(
+          "医嘱「录音转文字」需要调用你的 OpenAI 兼容语音转写接口（/v1/audio/transcriptions）。请先前往「我的 -> 配置 AI 接口」完成设置。",
+          style = MaterialTheme.typography.bodySmall,
+          color = MedTextSecondary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showTranscribeUnconfiguredDialog = false
+            currentTab = MainTab.PROFILE
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MedRed),
+        ) {
+          Text("去设置")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showTranscribeUnconfiguredDialog = false }) {
+          Text("取消", color = MedTextSecondary)
+        }
+      },
+    )
+  }
+
+  if (showAddMedDialog) {
+    AddMedicationDialog(
+      drugCatalog = uiState.drugCatalog,
+      onDismiss = { showAddMedDialog = false },
+      onSave = { name, spec, remaining, packSize, lowThreshold, dailyDosage, doseAmount, unit, timeOfDay, mealNote, formType ->
+        viewModel.addMedication(
+          name, spec, remaining, packSize, lowThreshold, dailyDosage, doseAmount, unit, timeOfDay, mealNote, formType
+        )
+        showAddMedDialog = false
+      },
+    )
+  }
+
+  if (showDoctorOrderDialog) {
+    DoctorOrderNoteDialog(
+      hospitalHistory = uiState.hospitalHistory,
+      onShowMessage = viewModel::showMessage,
+      onDismiss = { showDoctorOrderDialog = false },
+      onSave = { title, detail, hospital, department, audioPath, durationSec ->
+        viewModel.addDoctorOrderNote(title, detail, hospital, department, audioPath, durationSec)
+        showDoctorOrderDialog = false
+      },
+    )
+  }
+
+  if (showAddCheckupDialog) {
+    AddCheckupDialog(
+      hospitalHistory = uiState.hospitalHistory,
+      onDismiss = { showAddCheckupDialog = false },
+      onSave = { title, hospital, location, time, leadMinutes ->
+        viewModel.addCheckup(title, hospital, location, time, leadMinutes)
+        showAddCheckupDialog = false
+      },
+    )
+  }
+
+  if (showAddVisitDialog) {
+    AddManualVisitDialog(
+      hospitalHistory = uiState.hospitalHistory,
+      onDismiss = { showAddVisitDialog = false },
+      onSave = { hospital, department, diagnosis, advice ->
+        viewModel.addManualVisit(hospital, department, diagnosis, advice)
+        showAddVisitDialog = false
+      },
+    )
+  }
+}
+
+@Composable
+private fun MedTraceBottomBar(
+  currentTab: MainTab,
+  onTabSelected: (MainTab) -> Unit,
+) {
+  Surface(
+    color = MedSurface,
+    shadowElevation = 4.dp,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
+      HorizontalDivider(color = MedDivider.copy(alpha = 0.6f))
+      Row(
+        modifier = Modifier.fillMaxWidth().height(68.dp).padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.SpaceAround,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        MainTab.entries.forEach { tab ->
+          val selected = tab == currentTab
+          Column(
+            modifier =
+              Modifier.weight(1f)
+                .height(60.dp)
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = null,
+                  onClick = { onTabSelected(tab) },
+                )
+                .testTag(tab.testTag),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+          ) {
+            Box(
+              modifier =
+                Modifier.width(62.dp)
+                  .height(32.dp)
+                  .clip(RoundedCornerShape(16.dp))
+                  .background(if (selected) MedRedSoft else MedSurface),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                contentDescription = stringResource(tab.labelRes),
+                tint = if (selected) MedRed else MedTextSecondary,
+                modifier = Modifier.size(23.dp),
+              )
+            }
+            Text(
+              text = stringResource(tab.labelRes),
+              style =
+                MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+              color = if (selected) MedRed else MedTextSecondary,
+              modifier = Modifier.padding(top = 2.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}

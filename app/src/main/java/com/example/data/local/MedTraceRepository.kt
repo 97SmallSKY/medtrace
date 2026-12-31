@@ -1,0 +1,502 @@
+package com.example.data.local
+
+import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+
+class MedTraceRepository(private val db: MedTraceDatabase) {
+  val activeMedications: Flow<List<MedicationEntity>> =
+    db.medicationDao().observeActiveMedications()
+  val activeSchedules: Flow<List<MedicationScheduleEntity>> =
+    db.scheduleDao().observeActiveSchedules()
+
+  val allLogs: Flow<List<MedicationLogEntity>> = db.logDao().observeAllLogs()
+  val allVisits: Flow<List<MedicalVisitEntity>> = db.visitDao().observeAllVisits()
+  val allImages: Flow<List<MedicalImageEntity>> = db.visitDao().observeAllImages()
+  val allDoctorOrders: Flow<List<DoctorOrderEntity>> = db.orderDao().observeAllOrders()
+  val allCheckups: Flow<List<CheckupRecordEntity>> = db.checkupDao().observeAllCheckups()
+  val allAiAdvice: Flow<List<AiAdviceEntity>> = db.aiAdviceDao().observeAllAdvice()
+  val recentHospitals: Flow<List<HospitalHistoryEntity>> =
+    db.hospitalHistoryDao().observeRecentHospitals()
+  val drugCatalog: Flow<List<DrugCatalogEntity>> = db.drugCatalogDao().observeAllDrugs()
+
+  fun observeLogsBetween(startDate: String, endDate: String): Flow<List<MedicationLogEntity>> =
+    db.logDao().observeLogsBetween(startDate, endDate)
+
+  fun observeLogsByDate(date: String): Flow<List<MedicationLogEntity>> =
+    db.logDao().observeLogsByDate(date)
+
+  fun observeCheckupsByDate(date: String): Flow<List<CheckupRecordEntity>> =
+    db.checkupDao().observeCheckupsByDate(date)
+
+  fun observeVitals(type: String): Flow<List<VitalRecordEntity>> =
+    db.vitalDao().observeVitalsByType(type)
+
+  suspend fun recordHospitalUsed(rawName: String) {
+    val clean = rawName.trim()
+    if (clean.isEmpty()) return
+    val existing = db.hospitalHistoryDao().findByName(clean)
+    db.hospitalHistoryDao()
+      .upsert(
+        HospitalHistoryEntity(
+          name = clean,
+          usageCount = (existing?.usageCount ?: 0) + 1,
+          lastUsedAt = System.currentTimeMillis(),
+        )
+      )
+  }
+
+  /**
+   * 原子更新或补录服药日志（支持历史日期、自定义实际服药时间、备注以及可选「同步更新库存」开关）。
+   */
+  suspend fun upsertMedicationLogStatus(
+    existingLogId: Long?,
+    scheduleId: Long?,
+    medicationId: Long?,
+    medicationName: String,
+    shortName: String,
+    spec: String,
+    doseNote: String,
+    doseAmount: Double,
+    scheduledDate: String,
+    scheduledTimeOfDay: String,
+    newStatus: String,
+    actualTimeOfDay: String? = null,
+    note: String = "",
+    syncStock: Boolean = true,
+  ) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        val newConsumed = newStatus == MedStatus.TAKEN || newStatus == MedStatus.DELAYED
+        val actualAt =
+          if (newConsumed) {
+            DateUtils.epochForIsoAndTime(
+              scheduledDate,
+              actualTimeOfDay?.takeIf { it.isNotBlank() } ?: scheduledTimeOfDay,
+            )
+          } else null
+
+        val existing =
+          existingLogId?.takeIf { it > 0L }?.let { db.logDao().getLogById(it) }
+            ?: scheduleId?.let { db.logDao().findByScheduleAndDate(it, scheduledDate) }
+
+        val oldConsumed =
+          existing?.let { it.status == MedStatus.TAKEN || it.status == MedStatus.DELAYED } ?: false
+
+        if (existing != null) {
+          db.logDao().updateLogDetail(existing.id, newStatus, actualAt, note.trim())
+        } else {
+          db.logDao()
+            .insert(
+              MedicationLogEntity(
+                scheduleId = scheduleId,
+                medicationId = medicationId,
+                medicationNameSnapshot = medicationName,
+                shortNameSnapshot = shortName,
+                specSnapshot = spec,
+                doseNoteSnapshot = doseNote,
+                doseAmount = doseAmount,
+                scheduledDate = scheduledDate,
+                scheduledTimeOfDay = scheduledTimeOfDay,
+                scheduledAt = DateUtils.epochForIsoAndTime(scheduledDate, scheduledTimeOfDay),
+                status = newStatus,
+                actualTakenAt = actualAt,
+                note = note.trim(),
+              )
+            )
+        }
+
+        if (syncStock && medicationId != null && oldConsumed != newConsumed) {
+          val delta = if (newConsumed) -doseAmount else doseAmount
+          db.medicationDao().adjustStock(medicationId, delta)
+        }
+      }
+    }
+
+  suspend fun setCheckupStatus(checkupId: Long, newStatus: String) =
+    withContext(Dispatchers.IO) {
+      db.checkupDao().updateStatus(checkupId, newStatus)
+    }
+
+  suspend fun confirmAllForDate(
+    items: List<Pair<MedicationLogEntity, Boolean>>, // (log, isVirtual)
+    checkupIds: List<Long>,
+    syncStock: Boolean = true,
+  ) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        val now = System.currentTimeMillis()
+        items.forEach { (log, isVirtual) ->
+          val alreadyDone = !isVirtual && (log.status == MedStatus.TAKEN || log.status == MedStatus.DELAYED)
+          if (!alreadyDone) {
+            val actualAt = DateUtils.epochForIsoAndTime(log.scheduledDate, log.scheduledTimeOfDay)
+            if (isVirtual) {
+              db.logDao().insert(log.copy(id = 0, status = MedStatus.TAKEN, actualTakenAt = actualAt))
+            } else {
+              db.logDao().updateLogDetail(log.id, MedStatus.TAKEN, actualAt, log.note)
+            }
+            if (syncStock && log.medicationId != null) {
+              db.medicationDao().adjustStock(log.medicationId, -log.doseAmount, now)
+            }
+          }
+        }
+        checkupIds.forEach { id -> db.checkupDao().updateStatus(id, CheckupStatus.DONE) }
+      }
+    }
+
+  suspend fun adjustMedicationStock(medicationId: Long, delta: Double) =
+    withContext(Dispatchers.IO) {
+      db.medicationDao().adjustStock(medicationId, delta)
+    }
+
+  suspend fun updateMedication(medication: MedicationEntity) =
+    withContext(Dispatchers.IO) {
+      db.medicationDao().update(medication.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+  suspend fun softDeleteMedication(medicationId: Long) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        db.scheduleDao().softDeleteByMedication(medicationId)
+        db.medicationDao().softDeleteMedication(medicationId)
+      }
+    }
+
+  suspend fun addMedicationWithSchedule(
+    name: String,
+    spec: String,
+    remaining: Double,
+    packSize: Int,
+    lowThreshold: Double,
+    dailyDosage: Double,
+    doseAmount: Double,
+    unit: String,
+    timeOfDay: String,
+    mealNote: String,
+    formType: String = MedFormType.TABLET,
+  ): Long =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        val shortName = if (name.length > 5) name.take(4) else name
+        val safePackSize = packSize.coerceAtLeast(1)
+        val safeUnit = unit.ifBlank { "片" }
+        val safeNote = mealNote.ifBlank { "口服" }
+        val safeDose = doseAmount.coerceAtLeast(0.01)
+        val safeDaily = dailyDosage.coerceAtLeast(0.01)
+
+        val medId =
+          db.medicationDao()
+            .insert(
+              MedicationEntity(
+                name = name,
+                shortName = shortName,
+                specification = spec,
+                formType = formType,
+                remainingCount = remaining.coerceAtLeast(0.0),
+                packSize = safePackSize,
+                lowStockThreshold = lowThreshold.coerceAtLeast(0.1),
+                dailyDosage = safeDaily,
+                unit = safeUnit,
+                dosageNote = safeNote,
+              )
+            )
+        val scheduleId =
+          db.scheduleDao()
+            .insert(
+              MedicationScheduleEntity(
+                medicationId = medId,
+                timeOfDay = timeOfDay,
+                doseAmount = safeDose,
+                mealNote = safeNote,
+              )
+            )
+        db.logDao()
+          .insert(
+            MedicationLogEntity(
+              scheduleId = scheduleId,
+              medicationId = medId,
+              medicationNameSnapshot = name,
+              shortNameSnapshot = shortName,
+              specSnapshot = spec,
+              doseNoteSnapshot = safeNote,
+              doseAmount = safeDose,
+              scheduledDate = DateUtils.todayIso(),
+              scheduledTimeOfDay = timeOfDay,
+              scheduledAt = DateUtils.epochForIsoAndTime(DateUtils.todayIso(), timeOfDay),
+              status = MedStatus.PENDING,
+            )
+          )
+
+        if (db.drugCatalogDao().findExact(name, spec) == null) {
+          db.drugCatalogDao()
+            .insert(
+              DrugCatalogEntity(
+                genericName = name,
+                specification = spec,
+                formType = formType,
+                packSize = safePackSize,
+                unit = safeUnit,
+                defaultDailyDosage = safeDaily,
+                defaultMealNote = safeNote,
+                isUserCustom = true,
+                searchKeywords = "$name $spec 自定义",
+              )
+            )
+        }
+        medId
+      }
+    }
+
+  suspend fun addDoctorOrderNote(
+    title: String,
+    detail: String,
+    hospital: String,
+    department: String,
+    audioLocalPath: String?,
+    audioDurationSec: Int,
+  ) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        db.orderDao()
+          .insert(
+            DoctorOrderEntity(
+              title = title,
+              detail = detail,
+              hospital = hospital.trim(),
+              department = department.trim(),
+              recordedAt = System.currentTimeMillis(),
+              audioLocalPath = audioLocalPath,
+              audioDurationSec = audioDurationSec,
+            )
+          )
+        recordHospitalUsed(hospital)
+      }
+    }
+
+  suspend fun addCheckup(
+    title: String,
+    hospital: String,
+    location: String,
+    scheduledDate: String,
+    scheduledTime: String,
+    reminderEnabled: Boolean = true,
+    reminderLeadMinutes: Int = 0,
+  ) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        db.checkupDao()
+          .insert(
+            CheckupRecordEntity(
+              title = title,
+              hospital = hospital.trim().ifBlank { "市人民医院" },
+              location = location.trim().ifBlank { "门诊部" },
+              scheduledDate = scheduledDate,
+              scheduledTime = scheduledTime,
+              scheduledAt = DateUtils.epochForIsoAndTime(scheduledDate, scheduledTime),
+              reminderEnabled = reminderEnabled,
+              reminderLeadMinutes = reminderLeadMinutes.coerceAtLeast(0),
+            )
+          )
+        recordHospitalUsed(hospital)
+      }
+    }
+
+  suspend fun updateCheckup(checkup: CheckupRecordEntity) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        val updated =
+          checkup.copy(
+            scheduledAt = DateUtils.epochForIsoAndTime(checkup.scheduledDate, checkup.scheduledTime)
+          )
+        db.checkupDao().update(updated)
+        recordHospitalUsed(checkup.hospital)
+      }
+    }
+
+  suspend fun deleteCheckup(id: Long) =
+    withContext(Dispatchers.IO) { db.checkupDao().deleteById(id) }
+
+  suspend fun updateDoctorOrder(order: DoctorOrderEntity) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        db.orderDao().update(order)
+        recordHospitalUsed(order.hospital)
+      }
+    }
+
+  suspend fun deleteDoctorOrder(id: Long) =
+    withContext(Dispatchers.IO) { db.orderDao().deleteById(id) }
+
+  suspend fun addManualVisit(
+    hospital: String,
+    department: String,
+    diagnosis: String,
+    advice: String,
+    visitTime: Long = System.currentTimeMillis(),
+  ) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        db.visitDao()
+          .insert(
+            MedicalVisitEntity(
+              visitTime = visitTime,
+              hospital = hospital.trim().ifBlank { "门诊就诊" },
+              department = department.trim().ifBlank { "普内科" },
+              diagnosis = diagnosis.trim(),
+              doctorAdvice = advice.trim(),
+              isAiExtracted = false,
+            )
+          )
+        recordHospitalUsed(hospital)
+      }
+    }
+
+  suspend fun updateVisit(visit: MedicalVisitEntity) =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        db.visitDao().update(visit)
+        recordHospitalUsed(visit.hospital)
+      }
+    }
+
+  suspend fun deleteVisit(id: Long) =
+    withContext(Dispatchers.IO) { db.visitDao().deleteById(id) }
+
+  suspend fun addVitalRecord(
+    type: String,
+    primaryValue: Float,
+    secondaryValue: Float?,
+    heartRate: Int?,
+    note: String,
+    measuredAt: Long = System.currentTimeMillis(),
+  ) =
+    withContext(Dispatchers.IO) {
+      db.vitalDao()
+        .insert(
+          VitalRecordEntity(
+            type = type,
+            measuredAt = measuredAt,
+            primaryValue = primaryValue,
+            secondaryValue = secondaryValue,
+            heartRate = heartRate,
+            note = note.trim(),
+          )
+        )
+    }
+
+  suspend fun addAiAdvice(
+    questionSummary: String,
+    adviceBody: String,
+    sourceLabel: String = "AI 问诊",
+    createdAt: Long = System.currentTimeMillis(),
+  ) =
+    withContext(Dispatchers.IO) {
+      db.aiAdviceDao()
+        .insert(
+          AiAdviceEntity(
+            questionSummary = questionSummary.trim(),
+            adviceBody = adviceBody.trim(),
+            sourceLabel = sourceLabel.trim().ifBlank { "AI 问诊" },
+            createdAt = createdAt,
+          )
+        )
+    }
+
+  suspend fun updateAiAdvice(advice: AiAdviceEntity) =
+    withContext(Dispatchers.IO) {
+      db.aiAdviceDao().update(advice)
+    }
+
+  suspend fun deleteAiAdvice(id: Long) =
+    withContext(Dispatchers.IO) {
+      db.aiAdviceDao().deleteById(id)
+    }
+
+  suspend fun updateDoctorOrderTranscript(orderId: Long, transcript: String) =
+    withContext(Dispatchers.IO) {
+      db.orderDao().updateTranscript(orderId, transcript.trim())
+    }
+
+  suspend fun saveOcrVisitArchive(
+    visit: MedicalVisitEntity,
+    images: List<MedicalImageEntity>,
+    linkedCheckup: CheckupRecordEntity?,
+  ): Long =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        val checkupId =
+          if (linkedCheckup != null) {
+            db.checkupDao().insert(linkedCheckup)
+          } else null
+        val visitId =
+          db.visitDao()
+            .insert(
+              visit.copy(linkedCheckupId = checkupId)
+            )
+        if (checkupId != null && linkedCheckup != null) {
+          db.checkupDao().update(linkedCheckup.copy(id = checkupId, visitId = visitId))
+        }
+        images.forEachIndexed { idx, img ->
+          db.visitDao().insertImage(img.copy(visitId = visitId, sortOrder = idx))
+        }
+        recordHospitalUsed(visit.hospital)
+        visitId
+      }
+    }
+
+  fun observeAiSessions(): Flow<List<AiConsultationEntity>> = db.aiDao().observeSessions()
+
+  fun observeAiMessages(sessionId: Long): Flow<List<AiMessageEntity>> =
+    db.aiDao().observeMessages(sessionId)
+
+  suspend fun createAiSession(
+    title: String,
+    rangeStartAt: Long,
+    rangeEndAt: Long,
+    selectedEventCount: Int,
+    modelName: String,
+  ): Long =
+    withContext(Dispatchers.IO) {
+      db.aiDao()
+        .insertSession(
+          AiConsultationEntity(
+            title = title.trim().ifBlank { "AI 问诊" },
+            rangeStartAt = rangeStartAt,
+            rangeEndAt = rangeEndAt,
+            selectedEventCount = selectedEventCount,
+            modelName = modelName,
+            updatedAt = System.currentTimeMillis(),
+          )
+        )
+    }
+
+  suspend fun insertAiMessage(
+    sessionId: Long,
+    role: String,
+    contentMarkdown: String,
+    injectedContextSnapshot: String = "",
+  ): Long =
+    withContext(Dispatchers.IO) {
+      db.withTransaction {
+        val id =
+          db.aiDao()
+            .insertMessage(
+              AiMessageEntity(
+                sessionId = sessionId,
+                role = role,
+                contentMarkdown = contentMarkdown,
+                injectedContextSnapshot = injectedContextSnapshot,
+                createdAt = System.currentTimeMillis(),
+              )
+            )
+        db.aiDao().updateSessionTimestamp(sessionId)
+        id
+      }
+    }
+
+  suspend fun deleteAiSession(sessionId: Long) =
+    withContext(Dispatchers.IO) {
+      db.aiDao().deleteSessionById(sessionId)
+    }
+}

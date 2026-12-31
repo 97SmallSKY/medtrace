@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">私人医生</string>
+    <string name="nav_today">今日</string>
+    <string name="nav_timeline">时间线</string>
+    <string name="nav_ai">AI问诊</string>
+    <string name="nav_profile">我的</string>
+    <string name="cd_inventory_entry">药品库存与低余量提醒</string>
+    <string name="cd_quick_record">快捷录入</string>
+    <string name="cd_back">返回</string>
+    <string name="cd_add_medication">新增药品</string>
+    <string name="cd_check_taken">确认已服</string>
+    <string name="cd_more_actions">更多操作</string>
+    <string name="action_confirm_all">确认所有</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_restock">补货入库</string>
+    <string name="action_plus_one_box">+ 1 盒</string>
+    <string name="title_quick_record">快捷录入</string>
+    <string name="title_medication_inventory">药品库存</string>
+    <string name="label_other_medications">其他在服药品</string>
+    <string name="label_low_stock">余量不足</string>
+    <string name="label_current_remaining">当前剩余</string>
+    <string name="label_low_threshold">低库存提醒阈值</string>
+    <string name="label_daily_dosage">每日用量</string>
+    <string name="label_restock_reminder">补货提醒</string>
+</resources>

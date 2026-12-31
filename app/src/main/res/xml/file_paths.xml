@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 仅限临时 PDF 报告、APK 更新包与相机拍摄缓存共享，严禁暴露整个内部目录 -->
+    <cache-path name="reports" path="reports/" />
+    <cache-path name="updates" path="updates/" />
+    <cache-path name="camera_tmp" path="camera_tmp/" />
+</paths>

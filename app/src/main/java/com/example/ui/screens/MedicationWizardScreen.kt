@@ -8,11 +8,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.*
@@ -20,6 +26,22 @@ import com.example.reminder.ReminderHealthStatus
 import com.example.reminder.ReminderScheduler
 import com.example.ui.components.*
 import com.example.ui.theme.*
+
+private class DrugDraft(medication: MedicationEntity? = null) {
+  var name by mutableStateOf(medication?.name.orEmpty())
+  var spec by mutableStateOf(medication?.specification.orEmpty())
+  var form by mutableStateOf(medication?.formType ?: MedFormType.TABLET)
+  var unit by mutableStateOf(medication?.unit ?: MedicationEnums.defaultUnitFor(form))
+  var pack by mutableStateOf((medication?.packSize ?: 14).toString())
+  var stock by mutableStateOf(QuantityFormatter.format(medication?.remainingCount ?: 14.0))
+  var threshold by mutableStateOf(QuantityFormatter.format(medication?.lowStockThreshold ?: 7.0))
+  var dose by mutableStateOf("1")
+  var regular by mutableStateOf("0")
+  var restock by mutableStateOf(medication?.restockReminderEnabled ?: false)
+  val amount by derivedStateOf { QuantityFormatter.parsePositive(dose) }
+  val packSize by derivedStateOf { pack.toIntOrNull()?.takeIf { it > 0 } }
+  val remaining by derivedStateOf { QuantityFormatter.parseNonNegative(stock) }
+}
 
 @Composable
 fun MedicationWizardScreen(
@@ -29,17 +51,10 @@ fun MedicationWizardScreen(
   schedules: List<MedicationScheduleEntity>,
   startAtPlan: Boolean,
   onDismiss: () -> Unit,
-  onSave: (MedicationEntity, MedicationSchedulePlan) -> Unit,
+  onSave: (List<Pair<MedicationEntity, MedicationSchedulePlan>>, String) -> Unit,
   onSaveOneTime: (String, String, String, String, Double, String, String, Long?, Boolean) -> Unit,
+  initialOneTime: Boolean = false,
 ) {
-  var planStep by remember { mutableStateOf(startAtPlan) }
-  var name by remember { mutableStateOf(medication?.name.orEmpty()) }
-  var spec by remember { mutableStateOf(medication?.specification.orEmpty()) }
-  var form by remember { mutableStateOf(medication?.formType ?: MedFormType.TABLET) }
-  var unit by remember { mutableStateOf(medication?.unit ?: MedicationEnums.defaultUnitFor(form)) }
-  var pack by remember { mutableStateOf((medication?.packSize ?: 14).toString()) }
-  var stock by remember { mutableStateOf(QuantityFormatter.format(medication?.remainingCount ?: 14.0)) }
-  var threshold by remember { mutableStateOf(QuantityFormatter.format(medication?.lowStockThreshold ?: 7.0)) }
   var plan by remember {
     mutableStateOf(
       if (medication == null) MedicationSchedulePlan(mealNote = "饭后")
@@ -48,125 +63,181 @@ fun MedicationWizardScreen(
       )
     )
   }
-  var dose by remember { mutableStateOf("1") }
   var time by remember { mutableStateOf(DateUtils.formatTime(System.currentTimeMillis())) }
   var note by remember { mutableStateOf("") }
   var deduct by remember { mutableStateOf(true) }
   var pickingTime by remember { mutableStateOf(false) }
-  val oneTime = plan.courseType == CourseType.ONE_TIME
-  val courseTypes = if (medication == null) listOf(CourseType.ONE_TIME, CourseType.SHORT_TERM, CourseType.LONG_TERM)
-    else listOf(CourseType.SHORT_TERM, CourseType.LONG_TERM)
-  val specs = remember(name, form, drugCatalog) {
-    drugCatalog.filter { it.genericName == name.trim() && it.formType == form }
-      .flatMap { DrugSpecCodec.parse(it.specsSpecPackList, it.specification, it.packSize) }.distinct()
+  val oneTime = initialOneTime && medication == null
+  val drafts = remember { mutableStateListOf(DrugDraft(medication)) }
+  val first = drafts.first()
+  val multiple = drafts.size > 1
+  val cycle = plan.scheduleMode == ScheduleMode.CYCLE_VARIABLE
+  var customName by remember { mutableStateOf<String?>(null) }
+  val suggestedName = when (plan.timesOfDay.minOrNull()?.substringBefore(":")?.toIntOrNull()) {
+    in 5..10 -> "早间同服"
+    in 11..14 -> "午间同服"
+    in 17..22 -> "晚间同服"
+    else -> "同服药组"
   }
-  val match = existingMedications.singleOrNull {
-    it.name.trim() == name.trim() && (spec.isBlank() || it.specification.trim() == spec.trim()) && it.unit == unit
+  var showStock by remember { mutableStateOf(false) }
+  val match = if (!oneTime) null else existingMedications.singleOrNull {
+    it.isActive && !it.isDeleted && it.name.trim() == first.name.trim() &&
+      (first.spec.isBlank() || it.specification.trim() == first.spec.trim()) && it.unit == first.unit
   }
-  val packSize = pack.toIntOrNull()?.takeIf { it > 0 }
-  val remaining = QuantityFormatter.parseNonNegative(stock)
-  val daily = remember(plan) { ScheduleDoseResolver.computeAverageDailyDose(plan.toEntities(0)) }
-  val low = when (threshold) {
-    "3 天用量" -> daily * 3
-    "7 天用量" -> daily * 7
-    else -> QuantityFormatter.parsePositive(threshold)
+  val plans = if (oneTime) emptyList() else drafts.map { draft ->
+    val amount = draft.amount ?: 0.0
+    when {
+      medication != null -> plan
+      cycle -> plan.copy(specialDoseAmount = amount, regularDoseAmount = QuantityFormatter.parseNonNegative(draft.regular) ?: -1.0)
+      else -> plan.copy(fixedDoseAmount = amount)
+    }
   }
-  val amount = QuantityFormatter.parsePositive(dose)
-  val basicValid = name.isNotBlank() && remaining != null && packSize != null && low != null && low > 0
-  val canContinue = if (oneTime) name.isNotBlank() && amount != null
-    else basicValid && (!planStep || validateSchedulePlan(plan))
-  fun back() {
-    if (planStep) planStep = false else onDismiss()
+  val dailyAmounts = remember(plans) {
+    plans.map { ScheduleDoseResolver.computeAverageDailyDose(it.toEntities(0)) }
   }
-  BackHandler { back() }
-
+  val thresholds = plans.mapIndexed { index, _ ->
+    when (val threshold = drafts[index].threshold) {
+      "3 天用量" -> dailyAmounts[index] * 3
+      "7 天用量" -> dailyAmounts[index] * 7
+      else -> QuantityFormatter.parsePositive(threshold)
+    }
+  }
+  val entries = plans.mapIndexedNotNull { index, schedule ->
+    val draft = drafts[index]
+    val clean = draft.name.trim()
+    val packSize = draft.packSize ?: return@mapIndexedNotNull null
+    val remaining = draft.remaining ?: return@mapIndexedNotNull null
+    val low = thresholds[index] ?: return@mapIndexedNotNull null
+    if (clean.isBlank() || !validateSchedulePlan(schedule)) return@mapIndexedNotNull null
+    val short = if (clean == medication?.name) medication.shortName else if (clean.length > 5) clean.take(4) else clean
+    val base = medication ?: MedicationEntity(name = clean, shortName = short, specification = draft.spec, remainingCount = remaining)
+    base.copy(name = clean, shortName = short, specification = draft.spec.trim(), formType = draft.form,
+      unit = draft.unit, packSize = packSize, remainingCount = remaining, lowStockThreshold = low,
+      restockReminderEnabled = draft.restock) to schedule
+  }
+  val scroll = rememberScrollState()
+  var jumpToPlan by remember { mutableStateOf(startAtPlan) }
+  var planTop by remember { mutableIntStateOf(0) }
+  LaunchedEffect(planTop) {
+    if (jumpToPlan && planTop > 0) {
+      scroll.scrollTo(planTop)
+      jumpToPlan = false
+    }
+  }
+  BackHandler(onBack = onDismiss)
   Column(Modifier.fillMaxSize().background(MedBg).systemBarsPadding().imePadding()) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-      IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
-      Text(if (medication == null) "新增药品" else "编辑药品", style = MaterialTheme.typography.titleLarge)
+      IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
+      Text(when { oneTime -> "记一次服药"; medication == null -> "设置服药计划"; else -> "编辑药品" },
+        style = MaterialTheme.typography.titleLarge)
     }
-    if (!oneTime) {
-      Row(Modifier.padding(horizontal = 16.dp).background(MedSurfaceMuted, RoundedCornerShape(14.dp)).padding(4.dp)) {
-        listOf("1. 药品与库存", "2. 服药计划").forEachIndexed { index, label ->
-          val active = planStep == (index == 1)
-          Surface(
-            onClick = { planStep = index == 1 },
-            enabled = index == 0 || basicValid,
-            color = if (active) MedSurface else MedSurfaceMuted,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.weight(1f),
-          ) {
-            Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-              Text(label, color = if (active) MedRed else MedTextSecondary, fontWeight = FontWeight.SemiBold)
+    Column(
+      Modifier.weight(1f).verticalScroll(scroll).padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      drafts.forEachIndexed { index, draft ->
+        key(draft) {
+          with(draft) {
+            if (multiple) Row(verticalAlignment = Alignment.CenterVertically) {
+              Text("药品 ${index + 1}", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+              IconButton(onClick = { drafts.remove(draft) }) {
+                Icon(Icons.Rounded.Close, "移除药品 ${index + 1}")
+              }
+            }
+            val specs = remember(name, form, drugCatalog) {
+              drugCatalog.filter { it.genericName == name.trim() && it.formType == form }
+                .flatMap { DrugSpecCodec.parse(it.specsSpecPackList, it.specification, it.packSize) }.distinct()
+            }
+            DrugCatalogSearchField(name, { name = it }, drugCatalog, { drug ->
+              name = drug.genericName
+              form = MedicationEnums.findForm(drug.formType).storedType
+              unit = MedicationEnums.normalizeUnitForForm(form, drug.unit)
+              val first = DrugSpecCodec.parse(drug.specsSpecPackList, drug.specification, drug.packSize).firstOrNull()
+              spec = first?.spec ?: drug.specification
+              pack = (first?.packSize ?: drug.packSize).toString()
+              if (medication == null) {
+                stock = pack
+                dose = QuantityFormatter.format(drug.defaultDailyDosage)
+                if (index == 0) plan = plan.copy(mealNote = MedicationEnums.normalizeMealNote(drug.defaultMealNote))
+              }
+            })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              CompactDropdownField("药品剂型", MedicationEnums.labelFor(form), MedicationEnums.FORMS.map { it.label }, { i, _ ->
+                if (form != MedicationEnums.FORMS[i].storedType) {
+                  form = MedicationEnums.FORMS[i].storedType
+                  unit = MedicationEnums.defaultUnitFor(form)
+                  spec = ""
+                }
+              }, Modifier.weight(0.42f))
+              if (specs.size > 1) {
+                CompactDropdownField("规格", spec, specs.map { it.displayLabel(unit) }, { index, _ ->
+                  spec = specs[index].spec
+                  pack = specs[index].packSize.toString()
+                  if (medication == null) stock = pack
+                }, Modifier.weight(0.58f))
+              } else {
+                EditableDropdownField("规格", spec, FormPresets.specifications(form).asOptions(), { spec = it }, Modifier.weight(0.58f))
+              }
+            }
+            if (medication == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              val doses = FormPresets.doses(unit).asLabeledOptions()
+              EditableDropdownField(if (cycle) "特殊日剂量" else "单次剂量", dose, doses, { dose = it },
+                Modifier.weight(1f), unit, isError = amount == null)
+              if (cycle) EditableDropdownField("常规日剂量", regular, listOf(DropdownOption("0 停药", "0")) + doses,
+                { regular = it }, Modifier.weight(1f), unit, isError = plans[index].regularDoseAmount < 0)
+              if (oneTime) DatePickerTriggerField("服药时间", time, { pickingTime = true }, Modifier.weight(1f))
             }
           }
         }
       }
-    }
-    key(planStep) {
-      Column(
-        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        if (planStep) {
-          Surface(color = MedRedSoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-            Text("$name  $spec · 余量 $stock $unit", modifier = Modifier.padding(12.dp), color = MedRed)
+      if (oneTime) {
+        EditableDropdownField("备注", note, FormPresets.logNotes.asOptions(), { note = it })
+        if (match != null) Row(verticalAlignment = Alignment.CenterVertically) {
+          Checkbox(deduct, { deduct = it })
+          Text("同步扣减库存（剩余 ${QuantityFormatter.format(match.remainingCount)} ${first.unit}）")
+        }
+      } else {
+        if (medication == null) {
+          OutlinedButton(onClick = { drafts.add(DrugDraft()) }, modifier = Modifier.fillMaxWidth().testTag("wizard_add_group_med")) {
+            Text("+ 再加一种同服药品")
           }
-          MedicationScheduleEditorSection(plan, unit, { plan = it })
-        } else {
-          CompactDropdownField("用药疗程", CourseType.labelOf(plan.courseType), courseTypes.map(CourseType::labelOf), { index, _ ->
-            val type = courseTypes[index]
-            plan = plan.copy(
-              courseType = type,
-              scheduleMode = if (type == CourseType.SHORT_TERM) ScheduleMode.DAILY_FIXED else plan.scheduleMode,
-              endDate = if (type == CourseType.SHORT_TERM) plan.endDate.ifBlank {
-                ScheduleDoseResolver.addDaysIso(plan.startDate, 6)
-              } else "",
-            )
-          })
-          DrugCatalogSearchField(name, { name = it }, drugCatalog, { drug ->
-            name = drug.genericName
-            form = MedicationEnums.findForm(drug.formType).storedType
-            unit = MedicationEnums.normalizeUnitForForm(form, drug.unit)
-            val first = DrugSpecCodec.parse(drug.specsSpecPackList, drug.specification, drug.packSize).firstOrNull()
-            spec = first?.spec ?: drug.specification
-            pack = (first?.packSize ?: drug.packSize).toString()
-            if (medication == null) {
-              stock = pack
-              dose = QuantityFormatter.format(drug.defaultDailyDosage)
-              plan = plan.copy(fixedDoseAmount = drug.defaultDailyDosage, mealNote = MedicationEnums.normalizeMealNote(drug.defaultMealNote))
-            }
-          })
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CompactDropdownField("药品剂型", MedicationEnums.labelFor(form), MedicationEnums.FORMS.map { it.label }, { i, _ ->
-              if (form != MedicationEnums.FORMS[i].storedType) {
-                form = MedicationEnums.FORMS[i].storedType
-                unit = MedicationEnums.defaultUnitFor(form)
-                spec = ""
-              }
-            }, Modifier.weight(0.42f))
-            if (specs.size > 1) {
-              CompactDropdownField("规格", spec, specs.map { it.displayLabel(unit) }, { index, _ ->
-                spec = specs[index].spec
-                pack = specs[index].packSize.toString()
-                if (medication == null) stock = pack
-              }, Modifier.weight(0.58f))
-            } else {
-              EditableDropdownField("规格", spec, FormPresets.specifications(form).asOptions(), { spec = it }, Modifier.weight(0.58f))
-            }
+          if (multiple) {
+            OutlinedTextField(customName ?: suggestedName, { customName = it }, label = { Text("服药组名称") },
+              singleLine = true, modifier = Modifier.fillMaxWidth().testTag("wizard_group_name_input"))
+            Text("多种同服药品已自动建组，首页可一键确认", color = MedTextSecondary, style = MaterialTheme.typography.bodySmall)
           }
-          if (oneTime) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              EditableDropdownField("单次剂量", dose, FormPresets.doses(unit).asLabeledOptions(), { dose = it },
-                Modifier.weight(1f), unit, isError = amount == null)
-              DatePickerTriggerField("服药时间", time, { pickingTime = true }, Modifier.weight(1f))
+        }
+        Text("服药时间与疗程", fontWeight = FontWeight.Bold,
+          modifier = Modifier.onGloballyPositioned { if (jumpToPlan) planTop = it.positionInParent().y.toInt() })
+        val courseTypes = listOf(CourseType.SHORT_TERM, CourseType.LONG_TERM)
+        CompactDropdownField("用药疗程", CourseType.labelOf(plan.courseType), courseTypes.map(CourseType::labelOf), { index, _ ->
+          val type = courseTypes[index]
+          plan = plan.copy(
+            courseType = type,
+            scheduleMode = if (type == CourseType.SHORT_TERM) ScheduleMode.DAILY_FIXED else plan.scheduleMode,
+            endDate = if (type == CourseType.SHORT_TERM) plan.endDate.ifBlank {
+              ScheduleDoseResolver.addDaysIso(plan.startDate, 6)
+            } else "",
+          )
+        })
+        MedicationScheduleEditorSection(plan, first.unit, { plan = it }, showDoseFields = medication != null)
+        Surface(onClick = { showStock = !showStock }, modifier = Modifier.fillMaxWidth().testTag("wizard_stock_toggle"),
+          shape = RoundedCornerShape(14.dp), color = MedSurface) {
+          Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+              Text("库存与低库存通知（选填）", fontWeight = FontWeight.SemiBold)
+              val enabled = drafts.count { it.restock }
+              val summary = if (multiple) "共 ${drafts.size} 种药" else "余量 ${first.stock} ${first.unit}"
+              Text("$summary · " + if (enabled == 0) "低库存通知关闭" else "${enabled} 种已开启通知",
+                color = MedTextSecondary, style = MaterialTheme.typography.bodySmall)
             }
-            EditableDropdownField("备注", note, FormPresets.logNotes.asOptions(), { note = it })
-            if (match != null) Row(verticalAlignment = Alignment.CenterVertically) {
-              Checkbox(deduct, { deduct = it })
-              Text("同步扣减库存（剩余 ${QuantityFormatter.format(match.remainingCount)} $unit）")
-            }
-          } else {
+            Icon(if (showStock) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+          }
+        }
+        if (showStock) drafts.forEachIndexed { index, draft ->
+          with(draft) {
+            if (multiple) Text(name.ifBlank { "药品 ${index + 1}" }, fontWeight = FontWeight.Bold)
+            val daily = dailyAmounts[index]
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               EditableDropdownField("每盒数量", pack, FormPresets.packSizes.asOptions(), { pack = it },
                 Modifier.weight(1f), unit, isError = packSize == null)
@@ -178,35 +249,27 @@ fun MedicationWizardScreen(
               Text("低库存预警", Modifier.weight(0.42f), fontWeight = FontWeight.SemiBold)
               val options = FormPresets.thresholds(daily, keepDays = true).asLabeledOptions()
               EditableDropdownField("提醒阈值", threshold, options, { threshold = it },
-                Modifier.weight(0.58f), unit.takeUnless { "天用量" in threshold }, isError = low == null)
+                Modifier.weight(0.58f), unit.takeUnless { "天用量" in threshold }, isError = thresholds[index] == null)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text("开启低库存通知", Modifier.weight(1f))
+              Switch(restock, { restock = it })
             }
           }
         }
       }
     }
-    Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      if (planStep) OutlinedButton(onClick = ::back, modifier = Modifier.weight(1f)) { Text("上一步") }
-      Button(
-        enabled = canContinue,
-        modifier = Modifier.weight(1.6f),
-        colors = ButtonDefaults.buttonColors(containerColor = MedRed),
-        onClick = {
-          when {
-            oneTime -> onSaveOneTime(name.trim(), spec.trim().ifBlank { match?.specification.orEmpty() },
-              unit, form, amount!!, time, note, match?.id, match != null && deduct)
-            !planStep -> planStep = true
-            else -> {
-              val clean = name.trim()
-              val short = if (clean == medication?.name) medication.shortName else if (clean.length > 5) clean.take(4) else clean
-              val base = medication ?: MedicationEntity(name = clean, shortName = short, specification = spec, remainingCount = remaining!!)
-              onSave(base.copy(name = clean, shortName = short, specification = spec.trim(), formType = form,
-                unit = unit, packSize = packSize!!, remainingCount = remaining!!, lowStockThreshold = low!!), plan)
-            }
-          }
-        },
-      ) {
-        Text(when { oneTime -> "确认记录已服"; planStep -> "保存"; else -> "下一步：设置服药计划 →" })
-      }
+    Button(
+      enabled = if (oneTime) first.name.isNotBlank() && first.amount != null else entries.size == drafts.size,
+      modifier = Modifier.padding(16.dp).fillMaxWidth(),
+      colors = ButtonDefaults.buttonColors(containerColor = MedRed),
+      onClick = {
+        if (oneTime) onSaveOneTime(first.name.trim(), first.spec.trim().ifBlank { match?.specification.orEmpty() },
+          first.unit, first.form, first.amount!!, time, note, match?.id, match != null && deduct)
+        else onSave(entries, if (multiple) customName.orEmpty().trim().ifBlank { suggestedName } else "")
+      },
+    ) {
+      Text(when { oneTime -> "确认记录已服"; medication == null -> "保存服药计划"; else -> "保存" })
     }
   }
   if (pickingTime) WheelTimePickerDialog("服药时间", time, { pickingTime = false }, { time = it; pickingTime = false })

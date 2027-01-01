@@ -47,13 +47,15 @@ class MedTraceRepository(
   suspend fun setRestockReminder(id: Long, enabled: Boolean) =
     db.medicationDao().setRestockReminder(id, enabled)
 
-  suspend fun undoCheckIn(change: CheckInUndo) {
+  suspend fun undoCheckIn(changes: List<CheckInUndo>) {
     db.withTransaction {
-      val old = change.previous
-      if (old == null) db.logDao().deleteInsertedCheckIn(change.logId)
-      else db.logDao().updateLogDetail(old.id, old.status, old.actualTakenAt, old.note)
-      if (change.stockDelta != 0.0) {
-        db.medicationDao().adjustStock(change.medicationId!!, -change.stockDelta)
+      changes.forEach { change ->
+        val old = change.previous
+        if (old == null) db.logDao().deleteInsertedCheckIn(change.logId)
+        else db.logDao().updateLogDetail(old.id, old.status, old.actualTakenAt, old.note)
+        if (change.stockDelta != 0.0) {
+          db.medicationDao().adjustStock(change.medicationId!!, -change.stockDelta)
+        }
       }
     }
   }
@@ -250,20 +252,23 @@ class MedTraceRepository(
     withContext(Dispatchers.IO) {
       doseTransaction {
         val now = System.currentTimeMillis()
-        items.forEach { (item, isVirtual) ->
+        val changes = items.mapNotNull { (item, isVirtual) ->
           val current = if (isVirtual) {
             item.scheduleId?.let { db.logDao().findByScheduleAndDate(it, item.scheduledDate) }
-          } else db.logDao().getLogById(item.id) ?: return@forEach
+          } else db.logDao().getLogById(item.id) ?: return@mapNotNull null
           val log = current ?: item
-          if (current != null && !current.isPendingDose) return@forEach
-          if (current == null) {
+          if (current != null && !current.isPendingDose) return@mapNotNull null
+          val id = if (current == null) {
             db.logDao().insert(log.copy(id = 0, status = MedStatus.TAKEN, actualTakenAt = now))
           } else {
             db.logDao().updateLogDetail(log.id, MedStatus.TAKEN, now, log.note)
+            log.id
           }
-          if (syncStock && log.medicationId != null) adjustStock(log.medicationId, -log.doseAmount)
+          val delta = if (syncStock && log.medicationId != null) adjustStock(log.medicationId, -log.doseAmount) else 0.0
+          CheckInUndo(id, current, log.medicationId, delta)
         }
         checkupIds.forEach { id -> db.checkupDao().updateStatus(id, CheckupStatus.DONE) }
+        changes
       }
     }
 
@@ -347,56 +352,57 @@ class MedTraceRepository(
     unit: String,
     formType: String = MedFormType.TABLET,
     plan: MedicationSchedulePlan,
-  ): Long =
-    withContext(Dispatchers.IO) {
-      db.withTransaction {
-        val shortName = if (name.length > 5) name.take(4) else name
-        val safePackSize = packSize.coerceAtLeast(1)
-        val safeUnit = unit.ifBlank { "片" }
-        val safeNote = plan.mealNote.trim().ifBlank { "口服" }
-        val tempEntities = plan.toEntities(medicationId = 0L)
-        val avgDaily = ScheduleDoseResolver.computeAverageDailyDose(tempEntities).coerceAtLeast(0.01)
+  ): Long {
+    val med = MedicationEntity(
+      name = name, shortName = if (name.length > 5) name.take(4) else name,
+      specification = spec, formType = formType, unit = unit.ifBlank { "片" },
+      remainingCount = remaining.coerceAtLeast(0.0), packSize = packSize.coerceAtLeast(1),
+      lowStockThreshold = lowThreshold.coerceAtLeast(0.1),
+    )
+    return addMedicationsWithPlan(listOf(med to plan), "").single()
+  }
 
-        val medication = MedicationEntity(
-          name = name,
-          shortName = shortName,
-          specification = spec,
-          formType = formType,
-          remainingCount = remaining.coerceAtLeast(0.0),
-          packSize = safePackSize,
-          lowStockThreshold = lowThreshold.coerceAtLeast(0.1),
-          dailyDosage = avgDaily,
-          unit = safeUnit,
-          dosageNote = safeNote,
-        )
-        val medId = db.medicationDao().insert(medication)
-        val todayIso = DateUtils.todayIso()
-        plan.toEntities(medicationId = medId).forEach { schedule ->
-          val scheduleId = db.scheduleDao().insert(schedule)
-          insertPendingDoseForDate(medication.copy(id = medId), schedule.copy(id = scheduleId), todayIso)
-        }
-
-        if (db.drugCatalogDao().findExact(name, spec) == null) {
-          db.drugCatalogDao()
-            .insert(
-              DrugCatalogEntity(
-                genericName = name,
-                specification = spec,
-                formType = formType,
-                packSize = safePackSize,
-                unit = safeUnit,
-                defaultDailyDosage = avgDaily,
-                defaultMealNote = safeNote,
-                isUserCustom = true,
-                searchKeywords = "$name $spec 自定义",
-                specsSpecPackList = "$spec|$safePackSize",
-                category = "自定义常用",
-              )
-            )
-        }
-        medId
+  suspend fun addMedicationsWithPlan(
+    entries: List<Pair<MedicationEntity, MedicationSchedulePlan>>,
+    groupName: String,
+  ): List<Long> = db.withTransaction {
+    val groupId = if (entries.size > 1) java.util.UUID.randomUUID().toString() else ""
+    val nameForGroup = if (entries.size > 1) groupName.trim().ifBlank { "同服药组" } else ""
+    val todayIso = DateUtils.todayIso()
+    entries.map { (draft, plan) ->
+      val name = draft.name
+      val spec = draft.specification
+      val medication = draft.copy(
+        dailyDosage = ScheduleDoseResolver.computeAverageDailyDose(plan.toEntities(0L)).coerceAtLeast(0.01),
+        dosageNote = plan.mealNote.trim().ifBlank { "口服" },
+      )
+      val medId = db.medicationDao().insert(medication)
+      plan.toEntities(medicationId = medId).forEach { schedule ->
+        val scheduleId = db.scheduleDao().insert(schedule.copy(groupId = groupId, groupName = nameForGroup))
+        insertPendingDoseForDate(medication.copy(id = medId), schedule.copy(id = scheduleId), todayIso)
       }
+
+      if (db.drugCatalogDao().findExact(name, spec) == null) {
+        db.drugCatalogDao()
+          .insert(
+            DrugCatalogEntity(
+              genericName = name,
+              specification = spec,
+              formType = medication.formType,
+              packSize = medication.packSize,
+              unit = medication.unit,
+              defaultDailyDosage = medication.dailyDosage,
+              defaultMealNote = medication.dosageNote,
+              isUserCustom = true,
+              searchKeywords = "$name $spec 自定义",
+              specsSpecPackList = "$spec|${medication.packSize}",
+              category = "自定义常用",
+            )
+          )
+      }
+      medId
     }
+  }
 
   /**
    * 一次性 / 临时服药记录：不生成定时计划，直接写入当日已服记录，可选同步扣减同名在服药品库存。
@@ -566,13 +572,17 @@ class MedTraceRepository(
       db.withTransaction {
         val todayIso = DateUtils.todayIso()
         val safeNote = plan.mealNote.trim().ifBlank { "口服" }
-        val oldIds = replacedScheduleIds(db.scheduleDao().getSchedulesByMedication(medication.id))
+        val oldSchedules = db.scheduleDao().getSchedulesByMedication(medication.id)
+        val oldIds = replacedScheduleIds(oldSchedules)
+        val group = oldSchedules.firstOrNull { it.groupId.isNotBlank() }
         // 1. Soft-delete existing schedules (never cascades to medication_logs)
         db.scheduleDao().softDeleteByMedication(medication.id)
         // 2. Remove only uncompleted PENDING logs for today so completed history is untouched
         db.logDao().deletePendingLogsForMedicationOnDate(medication.id, todayIso)
 
-        val newEntities = plan.toEntities(medicationId = medication.id)
+        val newEntities = plan.toEntities(medicationId = medication.id).map {
+          it.copy(groupId = group?.groupId.orEmpty(), groupName = group?.groupName.orEmpty())
+        }
         val avgDaily = ScheduleDoseResolver.computeAverageDailyDose(newEntities).coerceAtLeast(0.01)
 
         db.medicationDao()

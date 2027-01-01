@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AssignmentTurnedIn
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,40 +61,25 @@ enum class QuickRecordOption(
   val iconBg: Color,
   val iconTint: Color,
 ) {
-  OCR_VISIT(
-    title = "拍照识别病历",
-    subtitle = "拍摄门诊病历或处方，自动提取信息",
-    icon = Icons.Rounded.CameraAlt,
-    iconBg = MedRedSoft,
-    iconTint = MedRed,
+  ONE_TIME_MED(
+    "记一次服药", "记录临时服用的药品、剂量与实服时间",
+    Icons.Rounded.Medication, MedRedSoft, MedRed,
   ),
-  MANUAL_VISIT(
-    title = "手动补录就诊 / 服药",
-    subtitle = "补记就诊经过、科室与诊断结果",
-    icon = Icons.Rounded.EditNote,
-    iconBg = MedAmberSoft,
-    iconTint = MedAmber,
+  RECORD_VISIT(
+    "拍照或手动记就诊", "拍照识别病历处方，或手动补录就诊记录",
+    Icons.Rounded.CameraAlt, MedAmberSoft, MedAmber,
   ),
   DOCTOR_ORDER(
-    title = "医嘱与问诊记录",
-    subtitle = "记录医生治疗决策、问诊大意与本地录音",
-    icon = Icons.Rounded.AssignmentTurnedIn,
-    iconBg = MedGreenSoft,
-    iconTint = MedGreenDark,
+    "记医嘱与录音", "记录医生治疗建议、问诊大意与本地录音",
+    Icons.Rounded.AssignmentTurnedIn, MedGreenSoft, MedGreenDark,
+  ),
+  MEDICATION_PLAN(
+    "设置服药计划", "设置长期或短期服药提醒，支持多药建组",
+    Icons.Rounded.Medication, MedRedSoft, MedRed,
   ),
   CHECKUP_PLAN(
-    title = "新建就医 / 检查计划",
-    subtitle = "安排问诊、复查、检查或体检",
-    icon = Icons.Rounded.Science,
-    iconBg = MedBlueSoft,
-    iconTint = MedBlue,
-  ),
-  ADD_MEDICATION(
-    title = "新增药品与库存",
-    subtitle = "搜索常见药品词库，设置小数剂量与阈值",
-    icon = Icons.Rounded.Medication,
-    iconBg = MedRedSoft,
-    iconTint = MedRed,
+    "安排复诊 / 检查", "安排问诊、复诊、检查或体检提醒",
+    Icons.Rounded.Science, MedBlueSoft, MedBlue,
   ),
 }
 
@@ -124,7 +110,7 @@ fun QuickRecordBottomSheet(
     Column(
       modifier =
         Modifier.fillMaxWidth()
-          .navigationBarsPadding()
+          .navigationBarsPadding().verticalScroll(rememberScrollState())
           .padding(horizontal = 16.dp)
           .padding(bottom = 20.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -152,7 +138,11 @@ fun QuickRecordBottomSheet(
       }
 
       // 一步直达：去掉单选圆圈与底部确认按钮，右侧轻量 '>' 箭头，点击直接关闭并进入对应录入页
+      Text("记录刚刚发生", style = MaterialTheme.typography.titleSmall, color = MedTextSecondary)
       QuickRecordOption.entries.forEach { option ->
+        if (option == QuickRecordOption.MEDICATION_PLAN) {
+          Text("安排未来计划", style = MaterialTheme.typography.titleSmall, color = MedTextSecondary)
+        }
         Surface(
           onClick = { onSelectOption(option) },
           shape = RoundedCornerShape(20.dp),
@@ -161,7 +151,7 @@ fun QuickRecordBottomSheet(
           modifier = Modifier.fillMaxWidth().testTag("quick_option_${option.name.lowercase()}"),
         ) {
           Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Box(

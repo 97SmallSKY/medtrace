@@ -91,6 +91,7 @@ fun MedicationScheduleEditorSection(
   unit: String,
   onPlanChange: (MedicationSchedulePlan) -> Unit,
   modifier: Modifier = Modifier,
+  showDoseFields: Boolean = true,
 ) {
   var fixedDoseText by remember(plan.scheduleMode, plan.courseType) {
     mutableStateOf(QuantityFormatter.format(plan.fixedDoseAmount))
@@ -220,7 +221,7 @@ fun MedicationScheduleEditorSection(
     val fixed = isShortTerm || plan.scheduleMode == ScheduleMode.DAILY_FIXED
     val doses = FormPresets.doses(safeUnit).asLabeledOptions()
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      if (fixed) {
+      if (fixed && showDoseFields) {
         EditableDropdownField(
           "单次剂量", fixedDoseText, doses,
           { fixedDoseText = it; onPlanChange(plan.copy(fixedDoseAmount = QuantityFormatter.parsePositive(it) ?: 0.0)) },
@@ -264,7 +265,7 @@ fun MedicationScheduleEditorSection(
     }
 
     if (fixed) {
-      Surface(
+      if (showDoseFields) Surface(
         shape = RoundedCornerShape(12.dp),
         color = MedGreenSoft,
         modifier = Modifier.fillMaxWidth(),
@@ -312,7 +313,7 @@ fun MedicationScheduleEditorSection(
           }, Modifier.weight(1f),
         )
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (showDoseFields) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         EditableDropdownField(
           "特殊日剂量", specialDoseText, doses,
           { specialDoseText = it; onPlanChange(plan.copy(specialDoseAmount = QuantityFormatter.parsePositive(it) ?: 0.0)) },
@@ -488,7 +489,7 @@ fun MedicationScheduleEditorSection(
               style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
               color = MedBlue,
             )
-            Text(
+            if (showDoseFields) Text(
               text = "折合日均 ${QuantityFormatter.formatWithUnit(previewAverageDaily, safeUnit)}",
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
               color = MedGreenDark,

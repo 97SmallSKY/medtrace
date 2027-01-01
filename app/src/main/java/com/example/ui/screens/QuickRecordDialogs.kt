@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -626,6 +627,7 @@ fun AddVitalDialog(
 @Composable
 fun AddManualVisitDialog(
   hospitalHistory: List<HospitalHistoryEntity>,
+  onOpenOcr: () -> Unit,
   onDismiss: () -> Unit,
   onSave: (hospital: String, department: String, diagnosis: String, advice: String) -> Unit,
 ) {
@@ -642,12 +644,15 @@ fun AddManualVisitDialog(
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = MedSurface,
-    title = { Text("手动补录就诊记录") },
+    title = { Text("拍照或手动记就诊") },
     text = {
       Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        Button(onClick = onOpenOcr, modifier = Modifier.fillMaxWidth().testTag("visit_dialog_open_ocr")) {
+          Text("拍照识别病历（OCR）")
+        }
         HospitalAutocompleteField(
           value = hospital,
           onValueChange = { hospital = it },

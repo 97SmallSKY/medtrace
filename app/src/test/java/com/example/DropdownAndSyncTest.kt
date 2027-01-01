@@ -284,10 +284,10 @@ class MedicationWizardTest {
           assertEquals(0.75, dose, 0.0)
           assertTrue(deduct)
           recorded = true
-        })
+        }, initialOneTime = true)
     }
-    compose.onNodeWithText("长期用药").performClick()
-    compose.onNodeWithText("一次性").performClick()
+    compose.onNodeWithText("记一次服药").assertExists()
+    compose.onNodeWithText("用药疗程").assertDoesNotExist()
     compose.onNodeWithText("2. 服药计划").assertDoesNotExist()
     compose.onNodeWithText("药品名称", substring = true).performTextInput("用户药品")
     compose.onNodeWithText("单次剂量").performTextReplacement("3/4")
@@ -300,12 +300,11 @@ class MedicationWizardTest {
     val med = MedicationEntity(id = 1, name = "测试药", shortName = "测试", specification = "5 mg", remainingCount = 8.0)
     compose.setContent {
       MedicationWizardScreen(emptyList(), listOf(med), med, emptyList(), true, {},
-        { _, plan -> saved = plan }, { _, _, _, _, _, _, _, _, _ -> fail() })
+        { entries, _ -> saved = entries.single().second }, { _, _, _, _, _, _, _, _, _ -> fail() })
     }
-    compose.onNodeWithText("上一步").performClick()
+    compose.onNodeWithTag("wizard_stock_toggle").performScrollTo().performClick()
     compose.onNodeWithText("每盒数量").assertExists()
-    compose.onNodeWithText("下一步：设置服药计划 →").performClick()
-    compose.onNodeWithText("单次剂量").performClick()
+    compose.onNodeWithText("单次剂量").performScrollTo().performClick()
     compose.onNodeWithText("1/4 (0.25)").performClick()
     compose.onNodeWithText("保存").performClick()
     compose.runOnIdle { assertEquals(0.25, saved?.fixedDoseAmount) }

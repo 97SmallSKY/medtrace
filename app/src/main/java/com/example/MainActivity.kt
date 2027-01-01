@@ -180,9 +180,11 @@ private fun MedTraceRootApp(
   var wizardOrigin by remember { mutableStateOf(SubScreen.NONE) }
   var editingMedication by remember { mutableStateOf<MedicationEntity?>(null) }
   var startAtPlan by remember { mutableStateOf(false) }
-  fun openWizard(med: MedicationEntity? = null, plan: Boolean = false) {
+  var initialOneTime by remember { mutableStateOf(false) }
+  fun openWizard(med: MedicationEntity? = null, plan: Boolean = false, oneTime: Boolean = false) {
     wizardOrigin = subScreen
     editingMedication = med
+    initialOneTime = oneTime
     startAtPlan = plan
     subScreen = SubScreen.MEDICATION_WIZARD
   }
@@ -219,8 +221,8 @@ private fun MedTraceRootApp(
   val checkInUndo by viewModel.checkInUndo.collectAsStateWithLifecycle()
   LaunchedEffect(checkInUndo) {
     checkInUndo?.let { change ->
-      val action = if (change.previous?.status == MedStatus.TAKEN) "已取消打卡" else "已标记为已服"
-      val stock = if (change.stockDelta == 0.0) "未改动库存" else "已同步更新库存"
+      val action = if (change.singleOrNull()?.previous?.status == MedStatus.TAKEN) "已取消打卡" else "已标记为已服"
+      val stock = if (change.all { it.stockDelta == 0.0 }) "未改动库存" else "已同步更新库存"
       val result = snackbarHostState.showSnackbar(
         "$action（$stock）", actionLabel = "撤销", duration = SnackbarDuration.Short,
       )
@@ -253,14 +255,13 @@ private fun MedTraceRootApp(
       medication = editingMedication,
       schedules = uiState.schedules,
       startAtPlan = startAtPlan,
+      initialOneTime = initialOneTime,
       onDismiss = { subScreen = wizardOrigin },
-      onSave = { med, plan ->
+      onSave = { entries, groupName ->
         if (editingMedication == null) {
-          viewModel.addMedicationWithPlan(
-            med.name, med.specification, med.remainingCount, med.packSize,
-            med.lowStockThreshold, med.unit, med.formType, plan,
-          )
+          viewModel.addMedicationsWithPlan(entries, groupName)
         } else {
+          val (med, plan) = entries.single()
           viewModel.updateMedicationWithPlan(med, plan)
         }
         subScreen = wizardOrigin
@@ -380,6 +381,7 @@ private fun MedTraceRootApp(
                 onGoToToday = viewModel::goToToday,
                 onOpenInventory = { subScreen = SubScreen.INVENTORY },
                 onOpenQuickRecord = { showQuickRecordSheet = true },
+                onConfirmMedicationGroup = viewModel::confirmMedicationGroup,
                 onToggleMed = viewModel::toggleMedicationItem,
                 onSaveMedStatus = viewModel::saveMedicationLogStatus,
                 onToggleCheckup = { viewModel.toggleCheckup(it.checkup) },
@@ -445,11 +447,11 @@ private fun MedTraceRootApp(
       onSelectOption = { option ->
         showQuickRecordSheet = false
         when (option) {
-          QuickRecordOption.OCR_VISIT -> subScreen = SubScreen.OCR_VISIT
-          QuickRecordOption.MANUAL_VISIT -> showAddVisitDialog = true
+          QuickRecordOption.ONE_TIME_MED -> openWizard(oneTime = true)
+          QuickRecordOption.RECORD_VISIT -> showAddVisitDialog = true
           QuickRecordOption.DOCTOR_ORDER -> showDoctorOrderDialog = true
           QuickRecordOption.CHECKUP_PLAN -> showAddCheckupDialog = true
-          QuickRecordOption.ADD_MEDICATION -> openWizard()
+          QuickRecordOption.MEDICATION_PLAN -> openWizard()
         }
       },
     )
@@ -517,6 +519,7 @@ private fun MedTraceRootApp(
 
   if (showAddVisitDialog) {
     AddManualVisitDialog(
+      onOpenOcr = { showAddVisitDialog = false; subScreen = SubScreen.OCR_VISIT },
       hospitalHistory = uiState.hospitalHistory,
       onDismiss = { showAddVisitDialog = false },
       onSave = { hospital, department, diagnosis, advice ->

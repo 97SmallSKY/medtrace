@@ -714,14 +714,14 @@ class V16ReminderUiTest {
         onToggleCheckup = {},
       )
     }
-    compose.onNodeWithText("已超时未服").assertExists()
-    compose.onNodeWithText("原定 13:00 · 示例药品").assertExists()
+    compose.onNodeWithText("超时未确认").assertExists()
+    compose.onNodeWithText("原定 13:00 · 示例药品", substring = true).assertExists()
     compose.runOnIdle { state.value = state.value.copy(selectedDateIso = "2026-12-31") }
-    compose.onNodeWithText("已超时未服").assertDoesNotExist()
+    compose.onNodeWithText("超时未确认").assertDoesNotExist()
     compose.runOnIdle { state.value = state.value.copy(selectedDateIso = date, missedOverdueItems = emptyList()) }
-    compose.onNodeWithText("已超时未服").assertDoesNotExist()
+    compose.onNodeWithText("超时未确认").assertDoesNotExist()
     compose.runOnIdle { state.value = state.value.copy(missedOverdueItems = listOf(dose)) }
-    compose.onNodeWithText("去处理").performClick()
+    compose.onNodeWithText("原定 13:00 · 示例药品", substring = true).performClick()
     compose.onNodeWithText("编辑记录").assertExists()
   }
 }

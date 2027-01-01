@@ -92,6 +92,8 @@ sealed interface TodayItem {
     val lowStockThreshold: Double,
     val unit: String,
     val isVirtualUnrecorded: Boolean = false,
+    val groupId: String = "",
+    val groupName: String = "",
   ) : TodayItem {
     override val key: String =
       if (isVirtualUnrecorded) "vmed_${log.scheduleId}_${log.scheduledDate}" else "med_${log.id}"
@@ -171,7 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   val reminderPrompt = _reminderPrompt.asStateFlow()
   private val _selectedDateIso = MutableStateFlow(todayIso)
   private val _selectedMedId = MutableStateFlow<Long?>(null)
-  private val _checkInUndo = MutableStateFlow<CheckInUndo?>(null)
+  private val _checkInUndo = MutableStateFlow<List<CheckInUndo>?>(null)
   val checkInUndo = _checkInUndo.asStateFlow()
   private val _snackbarMessage = MutableStateFlow<String?>(null)
   val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -267,6 +269,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       val dateLogs = logsByDate[core.selectedDate].orEmpty()
       val isPastDate = core.selectedDate < todayIso
 
+      val schedulesById = activeSchedules.associateBy { it.id }
       val medItems = buildList {
         dateLogs.filter { it.status != MedStatus.DELETED }.forEach { log ->
           val med = log.medicationId?.let { medMap[it] }
@@ -277,6 +280,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
               lowStockThreshold = med?.lowStockThreshold ?: 10.0,
               unit = med?.unit ?: "片",
               isVirtualUnrecorded = false,
+              groupId = schedulesById[log.scheduleId]?.groupId.orEmpty(),
+              groupName = schedulesById[log.scheduleId]?.groupName.orEmpty(),
             )
           )
         }
@@ -306,6 +311,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lowStockThreshold = med.lowStockThreshold,
                 unit = med.unit,
                 isVirtualUnrecorded = true,
+                groupId = schedule.groupId,
+                groupName = schedule.groupName,
               )
             )
           }
@@ -428,7 +435,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     _checkInUndo.value = null
   }
 
-  fun undoCheckIn(change: CheckInUndo) {
+  fun confirmMedicationGroup(pendingItems: List<TodayItem.MedItem>) {
+    dismissCheckInUndo()
+    viewModelScope.launch {
+      val medPairs = pendingItems.map { it.log to it.isVirtualUnrecorded }
+      val changes = repository.confirmAllForDate(medPairs, checkupIds = emptyList(), syncStock = true)
+      if (changes.isEmpty()) return@launch
+      pendingItems.filter { it.log.scheduledDate == todayIso && (it.isVirtualUnrecorded || it.log.isPendingDose) }
+        .forEach { item -> item.log.scheduleId?.let { ReminderScheduler.cancelOverdueAndSnoozeAlarm(app, it) } }
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      _checkInUndo.value = changes
+    }
+  }
+
+  fun undoCheckIn(change: List<CheckInUndo>) {
     dismissCheckInUndo()
     viewModelScope.launch {
       repository.undoCheckIn(change)
@@ -471,7 +491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ReminderScheduler.scheduleAllActiveReminders(app, database)
       }
       if (offerUndo) {
-        _checkInUndo.value = change
+        _checkInUndo.value = listOf(change)
         return@launch
       }
       val stockSuffix = if (syncStock) "（已同步更新库存）" else "（未改动当前库存）"
@@ -571,31 +591,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun addMedicationWithPlan(
-    name: String,
-    spec: String,
-    remaining: Double,
-    packSize: Int,
-    lowThreshold: Double,
-    unit: String,
-    formType: String = MedFormType.TABLET,
-    plan: MedicationSchedulePlan,
-  ) {
+  fun addMedicationsWithPlan(entries: List<Pair<MedicationEntity, MedicationSchedulePlan>>, groupName: String) {
     viewModelScope.launch {
-      val id =
-        repository.addMedicationWithPlan(
-          name = name,
-          spec = spec,
-          remaining = remaining,
-          packSize = packSize,
-          lowThreshold = lowThreshold,
-          unit = unit,
-          formType = formType,
-          plan = plan,
-        )
+      val ids = repository.addMedicationsWithPlan(entries, groupName)
       syncSavedPlan(reminderEnabled = true)
-      _selectedMedId.value = id
-      _snackbarMessage.value = "已添加药品「$name」及服药计划（${plan.timesOfDay.size} 个时间点）"
+      _selectedMedId.value = ids.first()
+      _snackbarMessage.value = "已保存 ${ids.size} 种药品的服药计划"
     }
   }
 

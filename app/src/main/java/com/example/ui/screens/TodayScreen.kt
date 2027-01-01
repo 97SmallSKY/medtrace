@@ -21,17 +21,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Schedule
@@ -58,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,10 +82,10 @@ import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.FormPresets
 import com.example.data.local.MedStatus
-import com.example.data.local.isPendingDose
 import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationEnums
 import com.example.data.local.QuantityFormatter
+import com.example.data.local.isPendingDose
 import com.example.ui.TodayItem
 import com.example.ui.TodayTimeGroup
 import com.example.ui.TodayUiState
@@ -92,6 +94,7 @@ import com.example.ui.components.EditableDropdownField
 import com.example.ui.components.SwipeToRevealDeleteRow
 import com.example.ui.components.asOptions
 import com.example.ui.theme.MedAmber
+import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBg
 import com.example.ui.theme.MedBlue
 import com.example.ui.theme.MedBlueSoft
@@ -123,7 +126,14 @@ fun TodayScreen(
   onSaveMedStatus: (TodayItem.MedItem, String, String?, String, Boolean) -> Unit,
   onToggleCheckup: (TodayItem.CheckupItem) -> Unit,
   modifier: Modifier = Modifier,
+  onConfirmMedicationGroup: (List<TodayItem.MedItem>) -> Unit = {},
 ) {
+  var calendarExpanded by rememberSaveable { mutableStateOf(false) }
+  val overdueKeys = if (uiState.isViewingToday) uiState.missedOverdueItems.map { it.key }.toSet() else emptySet()
+  val visibleGroups = if (overdueKeys.isEmpty()) uiState.groups else uiState.groups.mapNotNull { group ->
+    val remaining = group.items.filterNot { it.key in overdueKeys }
+    if (remaining.isEmpty()) null else group.copy(items = remaining)
+  }
   var statusDialogMed by remember { mutableStateOf<TodayItem.MedItem?>(null) }
   var openedCheckup by remember { mutableStateOf<CheckupRecordEntity?>(null) }
   var pendingDelete by remember { mutableStateOf<TodayItem?>(null) }
@@ -140,42 +150,50 @@ fun TodayScreen(
           isViewingToday = uiState.isViewingToday,
           dateLabel = uiState.headerDateLabel,
           hasLowStock = uiState.lowStockCount > 0,
-          onDateClick = { showDatePicker = true },
+          calendarExpanded = calendarExpanded,
+          onDateClick = { calendarExpanded = !calendarExpanded },
           onGoToToday = onGoToToday,
           onOpenInventory = onOpenInventory,
         )
       }
 
-      if (uiState.isViewingToday && uiState.missedOverdueItems.isNotEmpty()) {
-        item(key = "missed_overdue") {
-          Surface(
-            modifier = Modifier.fillMaxWidth().testTag("today_missed_overdue"),
-            shape = RoundedCornerShape(16.dp),
-            color = MedRedSoft,
-            border = BorderStroke(1.dp, MedRed.copy(alpha = 0.35f)),
-          ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-              Text("已超时未服", color = MedRed, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-              uiState.missedOverdueItems.forEach { item ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                  Text("原定 ${item.timeOfDay} · ${item.log.medicationNameSnapshot}", Modifier.weight(1f))
-                  TextButton(onClick = { statusDialogMed = item }) { Text("去处理", color = MedRed) }
-                }
-              }
+      if (calendarExpanded) {
+        item(key = "week_strip") {
+          Column {
+            TodayCalendarCard(
+              weekStrip = uiState.weekStrip,
+              selectedDateIso = uiState.selectedDateIso,
+              todayIso = uiState.todayIso,
+              dayStatusByIso = uiState.dayStatusByIso,
+              onSelectDate = onSelectDate,
+              onGoToToday = onGoToToday,
+            )
+            TextButton(onClick = { showDatePicker = true }, modifier = Modifier.align(Alignment.End)) {
+              Text("选择其他日期")
             }
           }
         }
       }
 
-      item(key = "week_strip", contentType = "week_strip") {
-        TodayCalendarCard(
-          weekStrip = uiState.weekStrip,
-          selectedDateIso = uiState.selectedDateIso,
-          todayIso = uiState.todayIso,
-          dayStatusByIso = uiState.dayStatusByIso,
-          onSelectDate = onSelectDate,
-          onGoToToday = onGoToToday,
-        )
+      if (overdueKeys.isNotEmpty()) {
+        item(key = "missed_overdue") {
+          Surface(
+            modifier = Modifier.fillMaxWidth().testTag("today_missed_overdue"),
+            shape = RoundedCornerShape(16.dp),
+            color = MedAmberSoft,
+            border = BorderStroke(1.dp, MedAmber),
+          ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+              Text("超时未确认", color = MedAmber, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+              uiState.missedOverdueItems.forEach { item ->
+                Row(Modifier.fillMaxWidth().clickable { statusDialogMed = item }, verticalAlignment = Alignment.CenterVertically) {
+                  Text("原定 ${item.timeOfDay} · ${item.title} · ${QuantityFormatter.formatWithUnit(item.log.doseAmount, item.unit)}", Modifier.weight(1f))
+                  TextButton(onClick = { onToggleMed(item, true) }) { Text("确认已服", color = MedAmber) }
+                }
+              }
+            }
+          }
+        }
       }
 
       if (!uiState.isViewingToday) {
@@ -212,18 +230,20 @@ fun TodayScreen(
         }
       }
 
-      if (uiState.groups.isEmpty()) {
+      if (visibleGroups.isEmpty() && overdueKeys.isEmpty()) {
         item(key = "empty", contentType = "empty") {
           TodayEmptyCard(onOpenQuickRecord)
         }
       } else {
         items(
-          items = uiState.groups,
+          items = visibleGroups,
           key = { "${uiState.selectedDateIso}_${it.timeOfDay}" },
           contentType = { "time_group" },
         ) { group ->
           TimeGroupSection(
             group = group,
+            isFutureDate = uiState.isViewingFuture,
+            onConfirmMedicationGroup = onConfirmMedicationGroup,
             isPastDate = uiState.selectedDateIso < uiState.todayIso,
             onToggleMed = { item ->
               if (uiState.isViewingFuture) {
@@ -376,6 +396,7 @@ private fun TodayHeader(
   isViewingToday: Boolean,
   dateLabel: String,
   hasLowStock: Boolean,
+  calendarExpanded: Boolean,
   onDateClick: () -> Unit,
   onGoToToday: () -> Unit,
   onOpenInventory: () -> Unit,
@@ -432,8 +453,8 @@ private fun TodayHeader(
           horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           Icon(
-            imageVector = Icons.Outlined.CalendarMonth,
-            contentDescription = "选择日期",
+            imageVector = if (calendarExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = if (calendarExpanded) "收起日历" else "展开日历",
             tint = MedTextSecondary,
             modifier = Modifier.size(16.dp),
           )
@@ -477,6 +498,8 @@ private fun TodayHeader(
 @Composable
 private fun TimeGroupSection(
   group: TodayTimeGroup,
+  isFutureDate: Boolean,
+  onConfirmMedicationGroup: (List<TodayItem.MedItem>) -> Unit,
   isPastDate: Boolean,
   onToggleMed: (TodayItem.MedItem) -> Unit,
   onOpenMedStatusSheet: (TodayItem.MedItem) -> Unit,
@@ -484,8 +507,23 @@ private fun TimeGroupSection(
   onRequestDelete: (TodayItem) -> Unit,
   onToggleCheckup: (TodayItem.CheckupItem) -> Unit,
 ) {
+  var expanded by rememberSaveable(group.allDone) { mutableStateOf(false) }
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    Row(
+    if (group.allDone) {
+      Surface(
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth().testTag("today_collapsed_group_${group.timeOfDay}"),
+        color = MedSurface, shape = RoundedCornerShape(16.dp),
+      ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text(group.timeOfDay, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+          Text("已完成 ${group.items.size} 项", color = MedTextSecondary)
+          Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            if (expanded) "收起明细" else "展开明细")
+        }
+      }
+      if (!expanded) return@Column
+    } else Row(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier.padding(start = 2.dp),
@@ -515,74 +553,93 @@ private fun TimeGroupSection(
       shadowElevation = 2.dp,
     ) {
       Column {
-        group.items.forEachIndexed { index, item ->
-          key(item.key) {
-            SwipeToRevealDeleteRow(onDeleteClick = { onRequestDelete(item) }) {
-              when (item) {
-                is TodayItem.MedItem -> {
-                  val kind =
-                    when {
-                      item.isVirtualUnrecorded && isPastDate -> TaskStatusKind.MISSED
-                      item.log.status == MedStatus.TAKEN -> TaskStatusKind.DONE
-                      item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null -> TaskStatusKind.DELAYED
-                      item.log.status == MedStatus.SKIPPED -> TaskStatusKind.SKIPPED
-                      item.log.status == MedStatus.MISSED -> TaskStatusKind.MISSED
-                      else -> TaskStatusKind.PENDING
-                    }
-                  val statusHint =
-                    when {
-                      item.isVirtualUnrecorded && isPastDate -> " · 未记录"
-                      item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null -> " · 已推迟"
-                      item.log.status == MedStatus.SKIPPED -> " · 已跳过"
-                      item.log.status == MedStatus.MISSED -> " · 漏服"
-                      item.log.actualTakenAt != null && item.log.status == MedStatus.TAKEN && isPastDate ->
-                        " · 实服 ${DateUtils.formatTime(item.log.actualTakenAt)}"
-                      else -> ""
-                    }
-                  val noteHint = if (item.log.note.isNotBlank()) " (${item.log.note})" else ""
-                  TodayTaskRow(
-                    icon = Icons.Rounded.Medication,
-                    iconBg = MedRedSoft,
-                    iconTint = MedRed,
-                    title = item.title,
-                    subtitle = "${item.subtitle}$statusHint$noteHint",
-                    badgeText =
-                      if (item.isVirtualUnrecorded && isPastDate) "未记录"
-                      else item.remainingCount?.let { "余 ${QuantityFormatter.formatWithUnit(it, item.unit)}" },
-                    badgeIsAlert = item.isLowStock || (item.isVirtualUnrecorded && isPastDate),
-                    statusKind = kind,
-                    onRowClick = { onOpenMedStatusSheet(item) },
-                    onCheckClick = { onToggleMed(item) },
-                    checkTag = "today_check_${item.key}",
-                  )
-                }
-                is TodayItem.CheckupItem ->
-                  TodayTaskRow(
-                    icon = Icons.Rounded.Science,
-                    iconBg = MedBlueSoft,
-                    iconTint = MedBlue,
-                    title = item.title,
-                    subtitle = item.subtitle,
-                    badgeText = AppointmentType.shortLabel(item.checkup.appointmentType),
-                    badgeIsAlert = false,
-                    statusKind =
-                      when (item.checkup.status) {
-                        CheckupStatus.DONE -> TaskStatusKind.DONE
-                        else -> TaskStatusKind.PENDING
-                      },
-                    onRowClick = { onOpenCheckup(item) },
-                    onCheckClick = { onToggleCheckup(item) },
-                    checkTag = "today_check_${item.key}",
-                  )
+        val sections = group.items.groupBy { item ->
+          (item as? TodayItem.MedItem)?.groupId?.takeIf { it.isNotBlank() } ?: item.key
+        }
+        val lastItem = sections.values.last().last()
+        sections.values.forEach { section ->
+          val first = section.first()
+          if (first is TodayItem.MedItem && first.groupId.isNotBlank()) {
+            val pending = section.filterIsInstance<TodayItem.MedItem>().filter {
+              it.isVirtualUnrecorded || it.log.isPendingDose
+            }
+            Row(Modifier.fillMaxWidth().background(MedRedSoft).padding(horizontal = 16.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically) {
+              Text(first.groupName.ifBlank { "同服药组" }, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+              if (!isFutureDate && pending.distinctBy { it.log.medicationId }.size >= 2) {
+                TextButton(
+                  onClick = { onConfirmMedicationGroup(pending) },
+                  modifier = Modifier.testTag("today_confirm_group_${first.groupId}_${group.timeOfDay}"),
+                ) { Text("确认", color = MedRed) }
               }
             }
           }
+          section.forEach { item ->
+            key(item.key) {
+              SwipeToRevealDeleteRow(onDeleteClick = { onRequestDelete(item) }) {
+                when (item) {
+                  is TodayItem.MedItem -> {
+                    val kind =
+                      when {
+                        item.isVirtualUnrecorded && isPastDate -> TaskStatusKind.MISSED
+                        item.log.status == MedStatus.TAKEN -> TaskStatusKind.DONE
+                        item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null -> TaskStatusKind.DELAYED
+                        item.log.status == MedStatus.SKIPPED -> TaskStatusKind.SKIPPED
+                        item.log.status == MedStatus.MISSED -> TaskStatusKind.MISSED
+                        else -> TaskStatusKind.PENDING
+                      }
+                    val statusHint =
+                      when {
+                        item.isVirtualUnrecorded && isPastDate -> " · 未记录"
+                        item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null -> " · 已推迟"
+                        item.log.status == MedStatus.SKIPPED -> " · 已跳过"
+                        item.log.status == MedStatus.MISSED -> " · 漏服"
+                        item.log.actualTakenAt != null && item.log.status == MedStatus.TAKEN && isPastDate ->
+                          " · 实服 ${DateUtils.formatTime(item.log.actualTakenAt)}"
+                        else -> ""
+                      }
+                    val noteHint = if (item.log.note.isNotBlank()) " (${item.log.note})" else ""
+                    TodayTaskRow(
+                      icon = Icons.Rounded.Medication,
+                      iconBg = MedRedSoft,
+                      iconTint = MedRed,
+                      title = item.title,
+                      subtitle = "${item.subtitle}$statusHint$noteHint",
+                      badgeText =
+                        if (item.isVirtualUnrecorded && isPastDate) "未记录"
+                        else item.remainingCount?.let { "余 ${QuantityFormatter.formatWithUnit(it, item.unit)}" },
+                      badgeIsAlert = item.isLowStock || (item.isVirtualUnrecorded && isPastDate),
+                      statusKind = kind,
+                      onRowClick = { onOpenMedStatusSheet(item) },
+                      onCheckClick = { onToggleMed(item) },
+                      checkTag = "today_check_${item.key}",
+                    )
+                  }
+                  is TodayItem.CheckupItem ->
+                    TodayTaskRow(
+                      icon = Icons.Rounded.Science,
+                      iconBg = MedBlueSoft,
+                      iconTint = MedBlue,
+                      title = item.title,
+                      subtitle = item.subtitle,
+                      badgeText = AppointmentType.shortLabel(item.checkup.appointmentType),
+                      badgeIsAlert = false,
+                      statusKind =
+                        when (item.checkup.status) {
+                          CheckupStatus.DONE -> TaskStatusKind.DONE
+                          else -> TaskStatusKind.PENDING
+                        },
+                      onRowClick = { onOpenCheckup(item) },
+                      onCheckClick = { onToggleCheckup(item) },
+                      checkTag = "today_check_${item.key}",
+                    )
+                }
+              }
+            }
 
-          if (index < group.items.lastIndex) {
-            HorizontalDivider(
-              modifier = Modifier.padding(start = 76.dp, end = 16.dp),
-              color = MedDivider.copy(alpha = 0.65f),
-            )
+            if (item !== lastItem) {
+              HorizontalDivider(Modifier.padding(start = 76.dp, end = 16.dp), color = MedDivider.copy(alpha = 0.65f))
+            }
           }
         }
       }

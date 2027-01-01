@@ -18,17 +18,26 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class V19AccuracyAndReminderTest {
   private val context = ApplicationProvider.getApplicationContext<Context>()
   private val today = DateUtils.todayIso()
+
+  @After fun releaseAppDatabase() {
+    if (context is MedTraceApp) {
+      context.container.database.close()
+      ReflectionHelpers.setStaticField(MedTraceDatabase::class.java, "instance", null)
+    }
+  }
 
   @Test fun completionCountsOnlySettledDoses() {
     val pending = MedicationLogEntity(0, null, null, "药", "药", "", "", 1.0, today, "08:00", 1L,

@@ -140,10 +140,28 @@ object ReminderScheduler {
   const val TYPE_MEDICATION_SNOOZE = "MEDICATION_SNOOZE"
   const val TYPE_CHECKUP = "CHECKUP"
 
-  private const val MED_REQUEST_CODE_BASE = 10_000
-  private const val CHECKUP_REQUEST_CODE_BASE = 30_000
-  private const val OVERDUE_REQUEST_CODE_BASE = 50_000
-  private const val SNOOZE_REQUEST_CODE_BASE = 70_000
+  internal data class AlarmKey(val type: String, val id: Long) {
+    // 保留旧请求码用于升级清理。系统匹配广播时忽略 extras，完整编号和类型必须放进 data。
+    val requestCode: Int = when (type) {
+      TYPE_MEDICATION -> 10_000
+      TYPE_CHECKUP -> 30_000
+      TYPE_MEDICATION_OVERDUE -> 50_000
+      TYPE_MEDICATION_SNOOZE -> 70_000
+      TYPE_TEST_OVERDUE_ALARM -> TEST_OVERDUE_REQUEST_CODE
+      else -> error("Unknown alarm type: $type")
+    } + (id.toInt() and 0x3FFF)
+
+    fun broadcast(context: Context): Intent = Intent(context, AlarmReceiver::class.java)
+      .setData(Uri.parse("medtrace://reminder/$type/$id"))
+      .putExtra(EXTRA_TYPE, type)
+      .putExtra(EXTRA_ID, id)
+  }
+
+  internal fun scheduleAlarmKeys(scheduleId: Long) = listOf(
+    AlarmKey(TYPE_MEDICATION, scheduleId),
+    AlarmKey(TYPE_MEDICATION_OVERDUE, scheduleId),
+    AlarmKey(TYPE_MEDICATION_SNOOZE, scheduleId),
+  )
 
   fun createNotificationChannel(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -289,8 +307,9 @@ object ReminderScheduler {
 
       var exactCount = 0
       var inexactCount = 0
-      fun register(requestCode: Int, triggerAtMillis: Long, intentBuilder: Intent.() -> Unit) {
-        if (scheduleSingleAlarm(context, alarmManager, requestCode, triggerAtMillis, health, intentBuilder)) {
+      suspend fun register(key: AlarmKey, triggerAtMillis: Long, intentBuilder: Intent.() -> Unit) {
+        cancelLegacyAlarm(context, alarmManager, key)
+        if (scheduleSingleAlarm(context, alarmManager, key, triggerAtMillis, health, intentBuilder)) {
           exactCount++
         } else {
           inexactCount++
@@ -299,11 +318,11 @@ object ReminderScheduler {
 
       schedules.forEach { schedule ->
         val med = meds[schedule.medicationId]
-        val (reqCode, overdueReqCode, snoozeReqCode) = scheduleRequestCodes(schedule.id)
+        val (regular, overdue, snooze) = scheduleAlarmKeys(schedule.id)
 
         if (med != null && med.reminderEnabled && med.isActive) {
           if ((schedule.id to todayIso) in deletedKeys) {
-            cancelAlarm(context, alarmManager, snoozeReqCode)
+            cancelAlarm(context, alarmManager, snooze)
           }
           // 1. 常规到点通知提醒
           val nextTrigger = ScheduleDoseResolver.findNextTriggerMillis(schedule, now, completedKeys)
@@ -312,11 +331,9 @@ object ReminderScheduler {
             val body =
               "${med.specification} · ${QuantityFormatter.formatWithUnit(resolvedDose, med.unit)} · ${schedule.mealNote}"
             register(
-              requestCode = reqCode,
+              key = regular,
               triggerAtMillis = triggerAt,
               intentBuilder = {
-                putExtra(EXTRA_TYPE, TYPE_MEDICATION)
-                putExtra(EXTRA_ID, schedule.id)
                 putExtra(EXTRA_SCHEDULED_DATE, DateUtils.formatIsoDate(triggerAt))
                 putExtra(EXTRA_TITLE, "服药提醒：${med.name}")
                 putExtra(EXTRA_BODY, body)
@@ -324,7 +341,7 @@ object ReminderScheduler {
               },
             )
           } else {
-            cancelAlarm(context, alarmManager, reqCode)
+            cancelAlarm(context, alarmManager, regular)
           }
 
           // 2. 最晚时间未服响铃防漏闹钟
@@ -339,11 +356,9 @@ object ReminderScheduler {
           if (nextOverdue != null) {
             val doseText = QuantityFormatter.formatWithUnit(nextOverdue.doseAmount, med.unit)
             register(
-              requestCode = overdueReqCode,
+              key = overdue,
               triggerAtMillis = nextOverdue.triggerMillis,
               intentBuilder = {
-                putExtra(EXTRA_TYPE, TYPE_MEDICATION_OVERDUE)
-                putExtra(EXTRA_ID, schedule.id)
                 putExtra(EXTRA_MED_NAME, med.name)
                 putExtra(EXTRA_SPEC, med.specification)
                 putExtra(EXTRA_DOSE_TEXT, doseText)
@@ -356,17 +371,17 @@ object ReminderScheduler {
               },
             )
           } else {
-            cancelAlarm(context, alarmManager, overdueReqCode)
+            cancelAlarm(context, alarmManager, overdue)
           }
         } else {
-          cancelAlarm(context, alarmManager, reqCode)
-          cancelAlarm(context, alarmManager, overdueReqCode)
-          cancelAlarm(context, alarmManager, snoozeReqCode)
+          cancelAlarm(context, alarmManager, regular)
+          cancelAlarm(context, alarmManager, overdue)
+          cancelAlarm(context, alarmManager, snooze)
         }
       }
 
       checkups.forEach { checkup ->
-        val reqCode = CHECKUP_REQUEST_CODE_BASE + (checkup.id.toInt() and 0x3FFF)
+        val key = AlarmKey(TYPE_CHECKUP, checkup.id)
         val triggerAt = checkup.scheduledAt - checkup.reminderLeadMinutes.toLong() * 60_000L
         if (checkup.reminderEnabled && checkup.status == CheckupStatus.UPCOMING && triggerAt > now) {
           val leadHint =
@@ -374,18 +389,16 @@ object ReminderScheduler {
               "（${CheckupEnums.leadLabel(checkup.reminderLeadMinutes)}提醒）"
             else ""
           register(
-            requestCode = reqCode,
+            key = key,
             triggerAtMillis = triggerAt,
             intentBuilder = {
-              putExtra(EXTRA_TYPE, TYPE_CHECKUP)
-              putExtra(EXTRA_ID, checkup.id)
               putExtra(EXTRA_TITLE, "复查提醒：${checkup.title}$leadHint")
               putExtra(EXTRA_BODY, "${checkup.hospital} · ${checkup.location}（${checkup.scheduledTime}）")
               putExtra(EXTRA_TIME_OF_DAY, checkup.scheduledTime)
             },
           )
         } else {
-          cancelAlarm(context, alarmManager, reqCode)
+          cancelAlarm(context, alarmManager, key)
         }
       }
 
@@ -395,23 +408,22 @@ object ReminderScheduler {
       }
     }
 
-  internal fun scheduleRequestCodes(scheduleId: Long): List<Int> {
-    val offset = scheduleId.toInt() and 0x3FFF
-    return listOf(MED_REQUEST_CODE_BASE + offset, OVERDUE_REQUEST_CODE_BASE + offset, SNOOZE_REQUEST_CODE_BASE + offset)
-  }
-
-  fun cancelScheduleAlarms(context: Context, scheduleId: Long) {
+  suspend fun cancelScheduleAlarms(context: Context, scheduleId: Long) {
     val manager = context.getSystemService(AlarmManager::class.java)!!
-    val codes = scheduleRequestCodes(scheduleId)
-    codes.forEach { cancelAlarm(context, manager, it) }
-    DiagnosticLogger.info(LogTag.NOTIFY, "cancel scheduleId=$scheduleId requestCodes=$codes")
+    val alarms = scheduleAlarmKeys(scheduleId)
+    alarms.forEach { cancelAlarm(context, manager, it) }
+    DiagnosticLogger.info(LogTag.NOTIFY, "cancel scheduleId=$scheduleId requestCodes=${alarms.map { it.requestCode }}")
   }
 
-  fun cancelOverdueAndSnoozeAlarm(context: Context, scheduleId: Long) {
-    val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-    val (_, overdueReq, snoozeReq) = scheduleRequestCodes(scheduleId)
-    cancelAlarm(context, alarmManager, overdueReq)
-    cancelAlarm(context, alarmManager, snoozeReq)
+  suspend fun cancelOverdueAndSnoozeAlarm(context: Context, scheduleId: Long) {
+    val manager = context.getSystemService(AlarmManager::class.java)!!
+    val (_, overdue, snooze) = scheduleAlarmKeys(scheduleId)
+    cancelAlarm(context, manager, overdue)
+    cancelAlarm(context, manager, snooze)
+  }
+
+  suspend fun cancelCheckupAlarm(context: Context, checkupId: Long) {
+    cancelAlarm(context, context.getSystemService(AlarmManager::class.java)!!, AlarmKey(TYPE_CHECKUP, checkupId))
   }
 
   fun scheduleSnoozeAlarm(
@@ -428,15 +440,12 @@ object ReminderScheduler {
   ) {
     val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
     val triggerAt = System.currentTimeMillis() + delayMinutes.coerceAtLeast(1) * 60_000L
-    val (_, _, snoozeReq) = scheduleRequestCodes(scheduleId)
     scheduleSingleAlarm(
       context = context,
       alarmManager = alarmManager,
-      requestCode = snoozeReq,
+      key = AlarmKey(TYPE_MEDICATION_SNOOZE, scheduleId),
       triggerAtMillis = triggerAt,
       intentBuilder = {
-        putExtra(EXTRA_TYPE, TYPE_MEDICATION_SNOOZE)
-        putExtra(EXTRA_ID, scheduleId)
         putExtra(EXTRA_MED_NAME, medName)
         putExtra(EXTRA_SPEC, spec)
         putExtra(EXTRA_DOSE_TEXT, doseText)
@@ -453,15 +462,15 @@ object ReminderScheduler {
   private fun scheduleSingleAlarm(
     context: Context,
     alarmManager: AlarmManager,
-    requestCode: Int,
+    key: AlarmKey,
     triggerAtMillis: Long,
     health: ReminderHealthStatus = getReminderHealth(context),
     intentBuilder: Intent.() -> Unit,
   ): Boolean {
-    val intent = Intent(context, AlarmReceiver::class.java).apply(intentBuilder)
+    val (type, id) = key
+    val requestCode = key.requestCode
+    val intent = key.broadcast(context).apply(intentBuilder)
       .putExtra(EXTRA_EXPECTED_TRIGGER_AT, triggerAtMillis)
-    val type = intent.getStringExtra(EXTRA_TYPE)
-    val id = intent.getLongExtra(EXTRA_ID, 0L)
     val idField = if (type == TYPE_CHECKUP) "checkupId" else "scheduleId"
     val detail = "$idField=$id type=$type triggerAt=$triggerAtMillis requestCode=$requestCode health=$health"
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -489,19 +498,33 @@ object ReminderScheduler {
     return false
   }
 
-  private fun cancelAlarm(context: Context, alarmManager: AlarmManager, requestCode: Int) {
-    val intent = Intent(context, AlarmReceiver::class.java)
-    val existing =
-      PendingIntent.getBroadcast(
-        context,
-        requestCode,
-        intent,
-        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-      )
+  private suspend fun cancelAlarm(context: Context, manager: AlarmManager, key: AlarmKey) {
+    val existing = PendingIntent.getBroadcast(
+      context, key.requestCode, key.broadcast(context), PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+    )
     if (existing != null) {
-      alarmManager.cancel(existing)
+      manager.cancel(existing)
       existing.cancel()
     }
+    cancelLegacyAlarm(context, manager, key)
+  }
+
+  private suspend fun cancelLegacyAlarm(context: Context, manager: AlarmManager, key: AlarmKey) {
+    val requestCode = key.requestCode
+    val legacy = PendingIntent.getBroadcast(
+      context, requestCode, Intent(context, AlarmReceiver::class.java),
+      PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+    ) ?: return
+    // 旧版没有 data，无法读取原始计划编号。续响不会随全量同步重建，存在同码计划时交给接收器核验。
+    if (key.type == TYPE_MEDICATION_SNOOZE) {
+      val active = MedTraceDatabase.getInstance(context).scheduleDao().observeActiveSchedules().first()
+      if (active.any { it.id != key.id && AlarmKey(TYPE_MEDICATION_SNOOZE, it.id).requestCode == requestCode }) {
+        DiagnosticLogger.info(LogTag.NOTIFY, "legacy requestCode=$requestCode result=KEPT_SHARED_SNOOZE")
+        return
+      }
+    }
+    manager.cancel(legacy)
+    legacy.cancel()
   }
 
   @SuppressLint("MissingPermission")
@@ -565,10 +588,9 @@ object ReminderScheduler {
       return TestReminderOutcome(false, reason)
     }
     val exact = scheduleSingleAlarm(
-      context, context.getSystemService(AlarmManager::class.java)!!, TEST_OVERDUE_REQUEST_CODE,
+      context, context.getSystemService(AlarmManager::class.java)!!, AlarmKey(TYPE_TEST_OVERDUE_ALARM, 0L),
       System.currentTimeMillis() + delaySeconds * 1000L, health,
     ) {
-      putExtra(EXTRA_TYPE, TYPE_TEST_OVERDUE_ALARM)
       putExtra(EXTRA_IS_TEST_ALARM, true)
     }
     val timing = if (exact) "已安排 $delaySeconds 秒后测试响铃" else "已按大致时间安排 $delaySeconds 秒后测试，响铃可能延迟"

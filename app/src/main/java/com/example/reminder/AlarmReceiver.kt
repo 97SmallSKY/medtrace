@@ -63,8 +63,10 @@ class AlarmReceiver : BroadcastReceiver() {
             med != null && med.isActive && !med.isDeleted &&
             med.reminderEnabled && (!alarm || schedule.overdueAlarmEnabled) &&
             ScheduleDoseResolver.resolveDoseForDate(schedule, scheduledDate) != null
-          val status = db.logDao().findByScheduleAndDate(id, scheduledDate)?.status
-          val pendingDose = status == null || status == MedStatus.PENDING || (isSnooze && status == MedStatus.DELAYED)
+          val log = db.logDao().findByScheduleAndDate(id, scheduledDate)
+          val status = log?.status
+          val pendingDose = status == null || status == MedStatus.PENDING ||
+            (isSnooze && status == MedStatus.DELAYED && log.actualTakenAt == null)
           val deliver = validSchedule && pendingDose && (alarm || scheduledDate == DateUtils.formatIsoDate(now))
           val detail = "type=$type id=$id validSchedule=$validSchedule status=$status shouldRing=${alarm && deliver}"
           DiagnosticLogger.info(LogTag.NOTIFY, "$detail result=${if (deliver) "READY" else "SKIPPED"}")

@@ -156,7 +156,7 @@ class MedicationAlarmActivity : ComponentActivity() {
             Text("测试超时响铃正常", color = Color.White, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(32.dp))
             Button(onClick = {
-              MedicationAlarmService.stopAlarm(this@MedicationAlarmActivity)
+              MedicationAlarmService.stopAlarm(this@MedicationAlarmActivity, 0L, isTestAlarm = true)
               finish()
             }) { Text("关闭测试响铃") }
           }
@@ -175,7 +175,7 @@ class MedicationAlarmActivity : ComponentActivity() {
           onTaken = {
             if (processing) return@MedicationAlarmScreen
             processing = true
-            MedicationAlarmService.stopAlarm(this)
+            MedicationAlarmService.stopAlarm(this, scheduleId)
             lifecycleScope.launch {
               try {
                 val app = application as MedTraceApp
@@ -192,7 +192,7 @@ class MedicationAlarmActivity : ComponentActivity() {
           onSnooze15 = {
             if (processing) return@MedicationAlarmScreen
             processing = true
-            MedicationAlarmService.stopAlarm(this)
+            MedicationAlarmService.stopAlarm(this, scheduleId)
             lifecycleScope.launch {
               try {
                 val app = application as MedTraceApp
@@ -219,7 +219,7 @@ class MedicationAlarmActivity : ComponentActivity() {
           onDismissOnly = {
             if (processing) return@MedicationAlarmScreen
             processing = true
-            MedicationAlarmService.stopAlarm(this)
+            MedicationAlarmService.stopAlarm(this, scheduleId)
             finish()
           },
         )

@@ -5,11 +5,13 @@ import android.app.AlarmManager
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.MediaPlayer
 import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -28,6 +30,7 @@ import com.example.data.local.OverdueMode
 import com.example.data.local.replacedScheduleIds
 import com.example.data.logging.DiagnosticLogger
 import com.example.reminder.AlarmReceiver
+import com.example.reminder.MedicationAlarmService
 import com.example.reminder.ReminderHealthStatus
 import com.example.reminder.ReminderScheduler
 import com.example.reminder.ReminderSyncResult
@@ -43,14 +46,18 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.util.ReflectionHelpers
 
 class V16ReminderReliabilityTest {
   private val today = "2027-01-01"
@@ -140,7 +147,7 @@ class V16ReminderReliabilityTest {
   @Test fun editingCancelsThreeCodesForEachDistinctOldScheduleOnly() {
     val oldIds = replacedScheduleIds(listOf(plan, plan, plan.copy(id = 8, enabled = false)))
     assertEquals(setOf(7L, 8L), oldIds)
-    val codes = oldIds.flatMap(ReminderScheduler::scheduleRequestCodes)
+    val codes = oldIds.flatMap(ReminderScheduler::scheduleAlarmKeys).map { it.requestCode }
     assertEquals(listOf(10007, 50007, 70007, 10008, 50008, 70008), codes)
     assertFalse(codes.contains(ReminderScheduler.TEST_OVERDUE_REQUEST_CODE))
   }
@@ -196,6 +203,63 @@ class V16ReminderAndroidTest {
       Thread.setDefaultUncaughtExceptionHandler(previousHandler)
       app.unregisterReceiver(receiver)
       db.close()
+      ReflectionHelpers.setStaticField(MedTraceDatabase::class.java, "instance", null)
+    }
+  }
+
+  class BlockedAlarmApplication : Application() {
+    override fun startForegroundService(service: Intent): ComponentName {
+      throw SecurityException("示例药品 256 mg")
+    }
+  }
+
+  @Test
+  @Config(application = BlockedAlarmApplication::class)
+  fun blockedRealAlarmFallsBackAndRearmsWhileCompletedSnoozeStaysSilent() = runBlocking {
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    ReminderScheduler.createNotificationChannel(app)
+    val db = MedTraceDatabase.getInstance(app)
+    val receiver = AlarmReceiver()
+    val action = "com.example.TEST_REAL_ALARM"
+    app.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
+    val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+    try {
+      DiagnosticLogger.init(app)
+      db.medicationDao().insert(MedicationEntity(id = 3, name = "示例药品", shortName = "示例", specification = "256 mg", remainingCount = 5.0))
+      db.scheduleDao().insert(plan)
+      val today = DateUtils.todayIso()
+      val scheduledAt = DateUtils.epochForIsoAndTime(today, plan.timeOfDay)
+      fun deliver(type: String) {
+        app.sendBroadcast(Intent(action).setPackage(app.packageName)
+          .putExtra(ReminderScheduler.EXTRA_TYPE, type)
+          .putExtra(ReminderScheduler.EXTRA_ID, plan.id)
+          .putExtra(ReminderScheduler.EXTRA_EXPECTED_TRIGGER_AT, scheduledAt))
+        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(shadowOf(receiver).originalPendingResult).future.get(5, TimeUnit.SECONDS)
+      }
+      deliver(ReminderScheduler.TYPE_MEDICATION_OVERDUE)
+      assertEquals(ReminderScheduler.CHANNEL_ID, notifications.allNotifications.single().channelId)
+      assertEquals(2, alarms.scheduledAlarms.size)
+      assertTrue(alarms.scheduledAlarms.all { it.triggerAtMs > System.currentTimeMillis() })
+      val entries = DiagnosticLogger.getPendingEntries()
+      assertTrue(entries.any { it.message.startsWith("startService type=MEDICATION_OVERDUE id=7 result=FAILED") &&
+        it.error.orEmpty().contains("SecurityException") })
+      assertFalse(entries.any { "${it.message} ${it.error}".contains("示例药品") || "${it.message} ${it.error}".contains("256 mg") })
+
+      app.getSystemService(NotificationManager::class.java)!!.cancelAll()
+      db.logDao().insert(MedicationLogEntity(
+        scheduleId = plan.id, medicationId = 3, medicationNameSnapshot = "示例药品", shortNameSnapshot = "示例",
+        specSnapshot = "256 mg", doseNoteSnapshot = "", scheduledDate = today, scheduledTimeOfDay = plan.timeOfDay,
+        scheduledAt = scheduledAt, status = MedStatus.DELAYED, actualTakenAt = System.currentTimeMillis(),
+      ))
+      deliver(ReminderScheduler.TYPE_MEDICATION_SNOOZE)
+      assertTrue(notifications.allNotifications.isEmpty())
+    } finally {
+      Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+      app.unregisterReceiver(receiver)
+      db.close()
+      ReflectionHelpers.setStaticField(MedTraceDatabase::class.java, "instance", null)
     }
   }
 
@@ -224,6 +288,116 @@ class V16ReminderAndroidTest {
       assertTrue(alarms.scheduledAlarms.isEmpty())
     } finally {
       db.close()
+    }
+  }
+
+  @Test fun cancellingPlanSevenPreservesAllThreeAlarmsForPlan16391() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(app, MedTraceDatabase::class.java).build()
+    try {
+      db.medicationDao().insert(MedicationEntity(id = 3, name = "示例", shortName = "示例", specification = "", remainingCount = 5.0))
+      for (id in listOf(7L, 16391L)) {
+        db.scheduleDao().insert(plan.copy(id = id))
+        ReminderScheduler.scheduleSnoozeAlarm(app, id, "示例", "", "", 1.0, "", plan.timeOfDay, DateUtils.todayIso())
+      }
+      ReminderScheduler.scheduleAllActiveRemindersDetailed(app, db)
+      val registered = alarms.scheduledAlarms.map { shadowOf(it.operation).savedIntent }
+      assertEquals(6, registered.map { it.data }.distinct().size)
+      for (intent in registered) {
+        assertEquals(intent.getLongExtra(ReminderScheduler.EXTRA_ID, 0L).toString(), intent.data?.lastPathSegment)
+        assertEquals(intent.getStringExtra(ReminderScheduler.EXTRA_TYPE), intent.data?.pathSegments?.first())
+      }
+      ReminderScheduler.cancelScheduleAlarms(app, 7)
+      val remaining = alarms.scheduledAlarms.map { shadowOf(it.operation).savedIntent }
+      assertEquals(3, remaining.size)
+      assertTrue(remaining.all { it.getLongExtra(ReminderScheduler.EXTRA_ID, 0L) == 16391L })
+      assertEquals(setOf(ReminderScheduler.TYPE_MEDICATION, ReminderScheduler.TYPE_MEDICATION_OVERDUE,
+        ReminderScheduler.TYPE_MEDICATION_SNOOZE), remaining.map { it.getStringExtra(ReminderScheduler.EXTRA_TYPE) }.toSet())
+      ReminderScheduler.cancelOverdueAndSnoozeAlarm(app, 16391)
+      assertEquals(ReminderScheduler.TYPE_MEDICATION,
+        shadowOf(alarms.scheduledAlarms.single().operation).savedIntent.getStringExtra(ReminderScheduler.EXTRA_TYPE))
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test fun upgradeReplacesLegacyAlarmsAndProtectsSharedLegacySnooze() = runBlocking {
+    val db = MedTraceDatabase.getInstance(app)
+    try {
+      db.medicationDao().insert(MedicationEntity(id = 3, name = "示例", shortName = "示例", specification = "", remainingCount = 5.0))
+      db.scheduleDao().insert(plan.copy(id = 16391))
+      for (code in listOf(10007, 50007, 70007)) {
+        val legacy = PendingIntent.getBroadcast(app, code,
+          Intent(app, AlarmReceiver::class.java).putExtra(ReminderScheduler.EXTRA_ID, 16391L),
+          PendingIntent.FLAG_IMMUTABLE)
+        app.getSystemService(AlarmManager::class.java)!!.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 900000, legacy)
+      }
+      ReminderScheduler.scheduleAllActiveRemindersDetailed(app, db)
+      ReminderScheduler.cancelScheduleAlarms(app, 7)
+      val remaining = alarms.scheduledAlarms.map { shadowOf(it.operation) }
+      assertEquals(3, remaining.size)
+      assertEquals(70007, remaining.single { it.savedIntent.data == null }.requestCode)
+      ReminderScheduler.cancelScheduleAlarms(app, 16391)
+      assertTrue(alarms.scheduledAlarms.isEmpty())
+    } finally {
+      db.close()
+      ReflectionHelpers.setStaticField(MedTraceDatabase::class.java, "instance", null)
+    }
+  }
+
+  @Test fun realAlarmKeepsPlayingWhenTestArrivesOrAnEarlierTestIsClosed() {
+    ReminderScheduler.createNotificationChannel(app)
+    val players = mutableListOf<MediaPlayer>()
+    ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo() }
+    ShadowMediaPlayer.setCreateListener { player, _ -> players.add(player) }
+    val controller = Robolectric.buildService(MedicationAlarmService::class.java).create()
+    val service = controller.get()
+    val test = Intent(MedicationAlarmService.ACTION_START_ALARM).putExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, true)
+    val real = Intent(MedicationAlarmService.ACTION_START_ALARM).putExtra(ReminderScheduler.EXTRA_ID, 7L)
+    try {
+      service.onStartCommand(test, 0, 1)
+      assertTrue(players.single().isPlaying)
+      MedicationAlarmService.stopAlarm(app, 0L, isTestAlarm = true)
+      val delayedTestClose = shadowOf(app).nextStartedService
+      service.onStartCommand(real, 0, 2)
+      val realPlayer = players.last()
+      val notification = shadowOf(service).lastForegroundNotification
+      assertEquals(7L, shadowOf(notification.fullScreenIntent).savedIntent.getLongExtra(ReminderScheduler.EXTRA_ID, 0L))
+      service.onStartCommand(test, 0, 3)
+      service.onStartCommand(delayedTestClose, 0, 4)
+      assertEquals(2, players.size)
+      assertTrue(realPlayer.isPlaying)
+      assertSame(notification, shadowOf(service).lastForegroundNotification)
+      assertFalse(shadowOf(service).isStoppedBySelf)
+      MedicationAlarmService.stopAlarm(app, 7L)
+      service.onStartCommand(shadowOf(app).nextStartedService, 0, 5)
+      assertTrue(shadowOf(service).isStoppedBySelf)
+    } finally {
+      controller.destroy()
+    }
+  }
+
+  @Test fun failedAudioPostsRegularNotificationAndClosingTheTestStopsTheService() {
+    ReminderScheduler.createNotificationChannel(app)
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    val attempts = mutableListOf<MediaPlayer>()
+    ShadowMediaPlayer.setCreateListener { player, _ -> attempts.add(player) }
+    ShadowMediaPlayer.setMediaInfoProvider { null }
+    val controller = Robolectric.buildService(MedicationAlarmService::class.java).create()
+    val service = controller.get()
+    try {
+      service.onStartCommand(Intent(MedicationAlarmService.ACTION_START_ALARM)
+        .putExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, true), 0, 1)
+      assertEquals(3, attempts.size)
+      val fallback = notifications.allNotifications.single { it.channelId == ReminderScheduler.CHANNEL_ID }
+      assertTrue(fallback.flags and Notification.FLAG_ONGOING_EVENT != 0)
+      assertNull(fallback.fullScreenIntent)
+      MedicationAlarmService.stopAlarm(app, 0L, isTestAlarm = true)
+      service.onStartCommand(shadowOf(app).nextStartedService, 0, 2)
+      assertTrue(shadowOf(service).isStoppedBySelf)
+      assertTrue(shadowOf(service).isForegroundStopped)
+    } finally {
+      controller.destroy()
     }
   }
 

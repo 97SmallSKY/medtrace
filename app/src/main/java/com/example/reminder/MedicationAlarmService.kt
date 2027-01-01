@@ -29,19 +29,32 @@ import java.io.IOException
  * 仅在用户明确点击「已服 / 推迟 15 分钟 / 关闭」后发送 ACTION_STOP_ALARM 停止。
  */
 class MedicationAlarmService : Service() {
+  private data class RingingAlarm(val scheduleId: Long, val isTest: Boolean)
+
+  private var activeAlarm: RingingAlarm? = null
   private var mediaPlayer: MediaPlayer? = null
   private var vibrator: Vibrator? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val scheduleId = intent?.getLongExtra(ReminderScheduler.EXTRA_ID, 0L) ?: 0L
+    val isTestAlarm = intent?.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false) == true
+    val request = RingingAlarm(scheduleId, isTestAlarm)
+    val current = activeAlarm
     if (intent?.action == ACTION_STOP_ALARM) {
-      stopRingingAndSelf()
+      when (current) {
+        null -> stopSelf(startId)
+        request -> stopRingingAndSelf()
+        else -> DiagnosticLogger.info(LogTag.NOTIFY, "service stop request=$request active=$current result=SKIPPED")
+      }
+      return START_NOT_STICKY
+    }
+    if (isTestAlarm && current?.isTest == false) {
+      DiagnosticLogger.info(LogTag.NOTIFY, "service test result=SKIPPED reason=REAL_ALARM_ACTIVE scheduleId=${current.scheduleId}")
       return START_NOT_STICKY
     }
 
-    val scheduleId = intent?.getLongExtra(ReminderScheduler.EXTRA_ID, 0L) ?: 0L
-    val isTestAlarm = intent?.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false) == true
     val health = ReminderScheduler.getReminderHealth(this)
     val audio = getSystemService(AudioManager::class.java)!!
     val volume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
@@ -78,6 +91,7 @@ class MedicationAlarmService : Service() {
       return START_NOT_STICKY
     }
 
+    activeAlarm = request
     stopAudioAndVibration()
     playAlarm(scheduleId, isTestAlarm)
     startVibration()
@@ -195,6 +209,7 @@ class MedicationAlarmService : Service() {
   }
 
   private fun stopRingingAndSelf() {
+    activeAlarm = null
     stopAudioAndVibration()
     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     stopSelf()
@@ -210,16 +225,17 @@ class MedicationAlarmService : Service() {
     const val ACTION_STOP_ALARM = "com.example.reminder.ACTION_STOP_ALARM"
     private const val NOTIFICATION_ID = 90_991
 
-    fun stopAlarm(context: Context) {
+    fun stopAlarm(context: Context, scheduleId: Long, isTestAlarm: Boolean = false) {
       val intent =
         Intent(context, MedicationAlarmService::class.java).apply {
           action = ACTION_STOP_ALARM
+          putExtra(ReminderScheduler.EXTRA_ID, scheduleId)
+          putExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, isTestAlarm)
         }
       try {
         context.startService(intent)
       } catch (e: RuntimeException) {
         DiagnosticLogger.warn(LogTag.NOTIFY, "stopAlarm result=FAILED", errorDetail = e.reminderErrorDetail())
-        context.stopService(Intent(context, MedicationAlarmService::class.java))
       }
     }
   }

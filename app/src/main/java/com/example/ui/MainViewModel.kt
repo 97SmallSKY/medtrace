@@ -1,10 +1,7 @@
 package com.example.ui
 
-import android.app.AlarmManager
 import android.app.Application
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -31,7 +28,6 @@ import com.example.data.local.ScheduleDoseResolver
 import com.example.data.local.VitalRecordEntity
 import com.example.data.local.VitalType
 import com.example.data.remote.AudioTranscriptionClient
-import com.example.reminder.AlarmReceiver
 import com.example.reminder.ReminderHealthStatus
 import com.example.reminder.ReminderScheduler
 import com.example.reminder.findMissedOverdueTasks
@@ -44,17 +40,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-// 删除后，ReminderScheduler 的活动计划查询不再包含旧任务，须按原请求编号取消已登记的闹钟。
-internal fun cancelRemovedTaskAlarm(context: Context, id: Long, isCheckup: Boolean) {
-  if (!isCheckup) return ReminderScheduler.cancelScheduleAlarms(context, id)
-  val alarm = PendingIntent.getBroadcast(
-    context, 30_000 + (id.toInt() and 0x3FFF), Intent(context, AlarmReceiver::class.java),
-    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-  )
-  if (alarm != null) {
-    context.getSystemService(AlarmManager::class.java)?.cancel(alarm)
-    alarm.cancel()
-  }
+internal suspend fun cancelRemovedTaskAlarm(context: Context, id: Long, isCheckup: Boolean) {
+  if (isCheckup) ReminderScheduler.cancelCheckupAlarm(context, id)
+  else ReminderScheduler.cancelScheduleAlarms(context, id)
 }
 
 // 日历和任务列表都先按完整日志排除已覆盖的计划，再计算当天的虚拟剂量。

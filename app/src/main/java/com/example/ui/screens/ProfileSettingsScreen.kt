@@ -3,8 +3,6 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,7 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.data.config.UrlValidator
 import com.example.reminder.ReminderScheduler
 import com.example.ui.SettingsUiState
 import com.example.ui.SettingsViewModel
@@ -106,7 +103,6 @@ fun ProfileSettingsScreen(
   var showLogConfigDialog by remember { mutableStateOf(false) }
   var showLogViewerDialog by remember { mutableStateOf(false) }
   var showGithubRepoDialog by remember { mutableStateOf(false) }
-  var showUpdateDialog by remember { mutableStateOf(false) }
 
   val config = settingsState.config
   val logSnapshot = settingsState.logSnapshot
@@ -713,7 +709,7 @@ fun ProfileSettingsScreen(
         UpdateActionBanner(
           updateState = settingsState.updateState,
           onCheck = { settingsViewModel.checkForUpdates() },
-          onOpenDialog = { showUpdateDialog = true },
+          onOpenDialog = settingsViewModel::openUpdateDialog,
         )
       }
     }
@@ -794,26 +790,6 @@ fun ProfileSettingsScreen(
       currentRepo = config.githubRepo,
       onDismiss = { showGithubRepoDialog = false },
       onSave = settingsViewModel::saveGithubRepo,
-    )
-  }
-
-  if (showUpdateDialog) {
-    ReleaseUpdateDialog(
-      updateState = settingsState.updateState,
-      canInstallPackages = settingsState.canInstallPackages,
-      onDownloadAndInstall = settingsViewModel::downloadAndInstallApk,
-      onInstallReady = { ready -> settingsViewModel.installDownloadedApk(ready.apkFile) },
-      onOpenReleasePage = { url ->
-        if (UrlValidator.isValidHttpUrl(url)) {
-          runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-          }
-        }
-      },
-      onOpenUnknownSources = {
-        com.example.data.remote.GitHubUpdater.openUnknownSourcesSettings(context)
-      },
-      onDismiss = { showUpdateDialog = false },
     )
   }
 }

@@ -182,10 +182,6 @@ fun AiConsultationScreen(
     templateField = TextFieldValue(text = updated, selection = TextRange(nextCursor))
   }
 
-  LaunchedEffect(assembledContext) {
-    aiViewModel.resetSuggestions()
-  }
-
   Column(modifier = modifier.fillMaxSize().background(MedBg)) {
     // Header
     Row(

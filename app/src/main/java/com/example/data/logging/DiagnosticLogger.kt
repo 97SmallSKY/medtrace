@@ -104,7 +104,11 @@ object DiagnosticLogger {
   private const val SUBDIR = "diagnostics"
   private const val LOG_FILE_NAME = "diagnostic_logs.jsonl"
   private const val MAX_RETAINED_ENTRIES = 1800
-  private const val COMPACT_THRESHOLD = 2100
+  const val MAX_RETENTION_MILLIS = 3L * 24L * 60L * 60L * 1000L
+
+  internal fun pruneExpiredEntries(entries: List<DiagnosticLogEntry>, nowMillis: Long): List<DiagnosticLogEntry> =
+    entries.filter { it.ts > 0L && it.ts >= nowMillis - MAX_RETENTION_MILLIS }
+
   private const val RECENT_PREVIEW_LIMIT = 400
 
   private val lock = Any()
@@ -139,14 +143,6 @@ object DiagnosticLogger {
       lastUploadedAt = prefs.getLong(KEY_LAST_UPLOADED_AT, 0L)
 
       loadFromDiskLocked()
-      if (entriesCache.isNotEmpty()) {
-        val maxOnDisk = entriesCache.maxOf { it.seq }
-        if (maxOnDisk > lastSeq) {
-          lastSeq = maxOnDisk
-          prefs.edit().putLong(KEY_LAST_SEQ, lastSeq).apply()
-        }
-      }
-
       installUncaughtExceptionHandlerLocked()
       initialized = true
       emitSnapshotLocked()
@@ -184,6 +180,7 @@ object DiagnosticLogger {
   fun getPendingEntries(limit: Int = 200): List<DiagnosticLogEntry> {
     synchronized(lock) {
       if (!initialized) return emptyList()
+      pruneLocked(System.currentTimeMillis())
       return entriesCache.filter { it.seq > lastUploadedSeq }.take(limit.coerceAtLeast(1))
     }
   }
@@ -191,6 +188,7 @@ object DiagnosticLogger {
   fun hasPendingEntries(): Boolean {
     synchronized(lock) {
       if (!initialized) return false
+      pruneLocked(System.currentTimeMillis())
       return entriesCache.any { it.seq > lastUploadedSeq }
     }
   }
@@ -231,6 +229,7 @@ object DiagnosticLogger {
   fun exportAllAsText(): String {
     synchronized(lock) {
       if (!initialized) return ""
+      pruneLocked(System.currentTimeMillis())
       return entriesCache.joinToString("\n") { it.toJsonObject().toString() }
     }
   }
@@ -259,11 +258,10 @@ object DiagnosticLogger {
       val editor = prefs.edit().putLong(KEY_LAST_SEQ, lastSeq)
       if (syncCommit) editor.commit() else editor.apply()
 
-      appendEntryToFileLocked(entry, flushNow = syncCommit)
-      if (!syncCommit && entriesCache.size > COMPACT_THRESHOLD) {
-        compactFileLocked()
+      if (!pruneLocked(entry.ts)) {
+        appendEntryToFileLocked(entry, flushNow = syncCommit)
+        emitSnapshotLocked()
       }
-      emitSnapshotLocked()
     }
   }
 
@@ -300,9 +298,12 @@ object DiagnosticLogger {
         }
       }
     }
-    if (entriesCache.size > COMPACT_THRESHOLD) {
-      compactFileLocked()
+    val maxSeq = maxOf(lastUploadedSeq, entriesCache.maxOfOrNull { it.seq } ?: 0L)
+    if (maxSeq > lastSeq) {
+      lastSeq = maxSeq
+      prefs.edit().putLong(KEY_LAST_SEQ, lastSeq).commit()
     }
+    pruneLocked(System.currentTimeMillis(), scanAll = true)
   }
 
   private fun appendEntryToFileLocked(entry: DiagnosticLogEntry, flushNow: Boolean) {
@@ -323,10 +324,12 @@ object DiagnosticLogger {
     }
   }
 
-  private fun compactFileLocked() {
-    if (entriesCache.size <= MAX_RETAINED_ENTRIES) return
-    val dropCount = entriesCache.size - MAX_RETAINED_ENTRIES
-    val trimmed = ArrayList(entriesCache.drop(dropCount))
+  private fun pruneLocked(nowMillis: Long, scanAll: Boolean = false): Boolean {
+    val oldest = entriesCache.firstOrNull() ?: return false
+    if (!scanAll && entriesCache.size <= MAX_RETAINED_ENTRIES &&
+      oldest.ts > 0L && oldest.ts >= nowMillis - MAX_RETENTION_MILLIS) return false
+    val trimmed = pruneExpiredEntries(entriesCache, nowMillis).takeLast(MAX_RETAINED_ENTRIES)
+    if (trimmed.size == entriesCache.size) return false
     entriesCache.clear()
     entriesCache.addAll(trimmed)
     runCatching {
@@ -340,6 +343,8 @@ object DiagnosticLogger {
         }
       }
     }
+    emitSnapshotLocked()
+    return true
   }
 
   private fun emitSnapshotLocked() {

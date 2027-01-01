@@ -32,6 +32,7 @@ import com.example.reminder.reminderErrorDetail
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,24 @@ sealed interface TestBadgeState {
   data object Testing : TestBadgeState
   data class Success(val message: String) : TestBadgeState
   data class Error(val message: String) : TestBadgeState
+}
+
+internal object UpdatePromptPolicy {
+  const val AUTO_CHECK_INTERVAL_MS = 10 * 60 * 1000L
+  const val DISMISS_SUPPRESS_INTERVAL_MS = 6 * 60 * 60 * 1000L
+
+  fun shouldAutoCheck(nowMs: Long, lastCheckedAtMs: Long, hasCheckedInProcess: Boolean): Boolean =
+    !hasCheckedInProcess || lastCheckedAtMs <= 0L || nowMs - lastCheckedAtMs >= AUTO_CHECK_INTERVAL_MS
+
+  fun shouldShowAutoPrompt(
+    availableTag: String,
+    currentVersion: String,
+    dismissedTag: String,
+    dismissedAtMs: Long,
+    nowMs: Long,
+  ): Boolean =
+    GitHubUpdater.isVersionNewer(availableTag, currentVersion) &&
+      (availableTag != dismissedTag || dismissedAtMs <= 0L || nowMs - dismissedAtMs >= DISMISS_SUPPRESS_INTERVAL_MS)
 }
 
 sealed interface UpdateUiState {
@@ -86,6 +105,11 @@ data class SettingsUiState(
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
+  private companion object {
+    const val AUTO_PUSH_INTERVAL_MS = 300_000L
+    var hasCheckedInProcess = false
+  }
+
   private val app = application as MedTraceApp
   private val configStore = app.container.configStore
   private val database = app.container.database
@@ -116,12 +140,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   private val _imageTestState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _backupState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _localBackups = MutableStateFlow<List<File>>(emptyList())
-  private var lastAutoPush = -30_000L
+  private var lastAutoPush = -AUTO_PUSH_INTERVAL_MS
   private val _syncTestState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _logUploadState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
   private val _isFetchingModels = MutableStateFlow(false)
   private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+  private val _showUpdateDialog = MutableStateFlow(false)
+  val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog
+  private var autoCheckJob: Job? = null
   private val _isSigningIn = MutableStateFlow(false)
 
   private val _feedbackMessage = MutableStateFlow<String?>(null)
@@ -165,14 +192,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             config.latestVersionTag.isNotBlank() &&
             GitHubUpdater.isVersionNewer(config.latestVersionTag, BuildConfig.VERSION_NAME)
         ) {
-          UpdateUiState.Available(
-            versionTag = config.latestVersionTag,
-            apkUrl = config.latestApkUrl,
-            apkName = "medtrace-${config.latestVersionTag}.apk",
-            apkSizeBytes = config.latestApkSize,
-            notes = config.latestReleaseNotes,
-            htmlUrl = config.latestHtmlUrl,
-          )
+          config.cachedUpdate()
         } else update
 
       SettingsUiState(
@@ -369,14 +389,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  private suspend fun push(config: AppConfig): String {
+  private suspend fun push(config: AppConfig, skipUnchanged: Boolean): String {
     val archive = CloudArchiveSyncManager.exportArchiveJson(database)
     if (archive.keys().asSequence().all { archive.getJSONArray(it).length() == 0 }) return "本地暂无记录，未上传"
+    val hash = CloudArchiveSyncManager.computeArchiveHash(archive)
+    if (skipUnchanged && hash == config.lastCloudSyncHash) return ""
     val receipt = syncClient.pushChanges(config.syncBaseUrl, config.syncBearerToken, archive).getOrThrow()
+    configStore.saveLastCloudSyncHash(hash)
     return "已备份到云端（共 ${receipt.acceptedCount} 条健康记录）"
   }
 
-  fun pushCloudBackupManual() = runBackup { push(configStore.getCurrentConfig()) }
+  fun pushCloudBackupManual() = runBackup { push(configStore.getCurrentConfig(), skipUnchanged = false) }
 
   fun pullCloudBackupManual() = runBackup {
     val config = configStore.getCurrentConfig()
@@ -396,9 +419,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       if (!config.syncEnabled || !UrlValidator.isValidHttpUrl(config.syncBaseUrl) ||
         !DiagnosticLogUploader.isNetworkConnected(app)) return@launch
       val now = SystemClock.elapsedRealtime()
-      if (!fromImport && now - lastAutoPush < 30_000L) return@launch
+      if (!fromImport && now - lastAutoPush < AUTO_PUSH_INTERVAL_MS) return@launch
       lastAutoPush = now
-      runBackup { push(config) }
+      runCatching {
+        withContext(Dispatchers.IO) { push(config, skipUnchanged = !fromImport) }
+      }.onFailure {
+        if (it is CancellationException) throw it
+        DiagnosticLogger.warn(LogTag.SYNC, "自动云端备份失败：${it.javaClass.simpleName}")
+      }
     }
   }
 
@@ -519,7 +547,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   fun triggerForegroundLogSync() {
     viewModelScope.launch {
       val cfg = configStore.getCurrentConfig()
-      DiagnosticLogUploader.syncPendingIfAutoEnabled(getApplication(), cfg)?.let(::showLogResult)
+      DiagnosticLogUploader.syncPendingIfAutoEnabled(getApplication(), cfg)
     }
   }
 
@@ -609,40 +637,90 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
+  private fun AppConfig.cachedUpdate() = UpdateUiState.Available(
+    versionTag = latestVersionTag,
+    apkUrl = latestApkUrl,
+    apkName = "medtrace-$latestVersionTag.apk",
+    apkSizeBytes = latestApkSize,
+    notes = latestReleaseNotes,
+    htmlUrl = latestHtmlUrl,
+  )
+
+  fun openUpdateDialog() {
+    if (_updateState.value == UpdateUiState.Idle) _updateState.value = uiState.value.updateState
+    _showUpdateDialog.value = true
+  }
+
+  fun dismissUpdateDialog() {
+    _showUpdateDialog.value = false
+    val available = _updateState.value as? UpdateUiState.Available ?: return
+    viewModelScope.launch { configStore.dismissUpdatePrompt(available.versionTag) }
+  }
+
+  fun triggerAutoUpdateCheck() {
+    if (autoCheckJob?.isActive == true || !DiagnosticLogUploader.isNetworkConnected(app)) return
+    when (_updateState.value) {
+      UpdateUiState.Checking, is UpdateUiState.Downloading, is UpdateUiState.ReadyToInstall -> return
+      else -> Unit
+    }
+    autoCheckJob = viewModelScope.launch {
+      var config = configStore.getCurrentConfig()
+      if (UpdatePromptPolicy.shouldAutoCheck(System.currentTimeMillis(), config.lastUpdateCheckedAt, hasCheckedInProcess)) {
+        if (checkAndCacheRelease(config) is GitHubCheckResult.Error) return@launch
+        config = configStore.getCurrentConfig()
+      }
+      val show = UpdatePromptPolicy.shouldShowAutoPrompt(
+        config.latestVersionTag, BuildConfig.VERSION_NAME, config.dismissedUpdateTag,
+        config.dismissedUpdateAt, System.currentTimeMillis(),
+      )
+      if (show) {
+        _updateState.value = config.cachedUpdate()
+        openUpdateDialog()
+      }
+    }
+  }
+
+  private suspend fun checkAndCacheRelease(config: AppConfig): GitHubCheckResult {
+    hasCheckedInProcess = true
+    val result = GitHubUpdater.checkLatestRelease(config.githubRepo)
+    if (result is GitHubCheckResult.Success) {
+      val rel = result.release
+      configStore.saveLatestRelease(
+        checkedAt = System.currentTimeMillis(),
+        versionTag = rel.tagName,
+        apkUrl = rel.apkDownloadUrl,
+        apkSize = rel.apkSizeBytes,
+        notes = rel.releaseNotes,
+        htmlUrl = rel.htmlUrl,
+      )
+    }
+    return result
+  }
+
   fun checkForUpdates() {
+    autoCheckJob?.cancel()
+    _updateState.value = UpdateUiState.Checking
     viewModelScope.launch {
-      val repo = configStore.getCurrentConfig().githubRepo
-      _updateState.value = UpdateUiState.Checking
-      when (val result = GitHubUpdater.checkLatestRelease(repo)) {
+      when (val result = checkAndCacheRelease(configStore.getCurrentConfig())) {
         is GitHubCheckResult.Success -> {
           val rel = result.release
-          configStore.saveLatestRelease(
-            checkedAt = System.currentTimeMillis(),
-            versionTag = rel.tagName,
-            apkUrl = rel.apkDownloadUrl,
-            apkSize = rel.apkSizeBytes,
-            notes = rel.releaseNotes,
-            htmlUrl = rel.htmlUrl,
-          )
           if (rel.hasNewerVersion) {
-            _updateState.value =
-              UpdateUiState.Available(
-                versionTag = rel.tagName,
-                apkUrl = rel.apkDownloadUrl,
-                apkName = rel.apkAssetName,
-                apkSizeBytes = rel.apkSizeBytes,
-                notes = rel.releaseNotes,
-                htmlUrl = rel.htmlUrl,
-              )
+            _updateState.value = UpdateUiState.Available(
+              versionTag = rel.tagName,
+              apkUrl = rel.apkDownloadUrl,
+              apkName = rel.apkAssetName,
+              apkSizeBytes = rel.apkSizeBytes,
+              notes = rel.releaseNotes,
+              htmlUrl = rel.htmlUrl,
+            )
+            openUpdateDialog()
             _feedbackMessage.value = "发现新版本 ${rel.tagName}"
           } else {
             _updateState.value = UpdateUiState.UpToDate(rel.tagName)
             _feedbackMessage.value = "当前已是最新版本（v${BuildConfig.VERSION_NAME}）"
           }
         }
-        is GitHubCheckResult.Error -> {
-          _updateState.value = UpdateUiState.Error(result.message)
-        }
+        is GitHubCheckResult.Error -> _updateState.value = UpdateUiState.Error(result.message)
       }
     }
   }
@@ -652,6 +730,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       _feedbackMessage.value = "该 Release 暂未附带 .apk 安装包，请前往 GitHub 页面查看"
       return
     }
+    autoCheckJob?.cancel()
     viewModelScope.launch {
       val ctx = getApplication<Application>()
       _updateState.value = UpdateUiState.Downloading(available.versionTag, 0f)

@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -55,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +67,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.config.UrlValidator
 import com.example.data.logging.DiagnosticLogger
 import com.example.data.logging.LogTag
 import com.example.ui.AdherenceSummary
@@ -73,6 +77,7 @@ import com.example.ui.SettingsViewModel
 import com.example.ui.screens.AddCheckupDialog
 import com.example.ui.screens.AddManualVisitDialog
 import com.example.ui.screens.MedicationWizardScreen
+import com.example.ui.screens.ReleaseUpdateDialog
 import com.example.ui.screens.SavedPlanReminderDialog
 import com.example.data.local.MedicationEntity
 import com.example.ui.screens.AdherenceReportScreen
@@ -133,10 +138,32 @@ private fun MedTraceRootApp(
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+  val showUpdateDialog by settingsViewModel.showUpdateDialog.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
   val settingsFeedback by settingsViewModel.feedbackMessage.collectAsStateWithLifecycle()
   val transcribingOrderId by viewModel.transcribingOrderId.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+
+  if (showUpdateDialog) {
+    val context = LocalContext.current
+    ReleaseUpdateDialog(
+      updateState = settingsState.updateState,
+      canInstallPackages = settingsState.canInstallPackages,
+      onDownloadAndInstall = settingsViewModel::downloadAndInstallApk,
+      onInstallReady = { ready -> settingsViewModel.installDownloadedApk(ready.apkFile) },
+      onOpenReleasePage = { url ->
+        if (UrlValidator.isValidHttpUrl(url)) {
+          runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+          }
+        }
+      },
+      onOpenUnknownSources = {
+        com.example.data.remote.GitHubUpdater.openUnknownSourcesSettings(context)
+      },
+      onDismiss = settingsViewModel::dismissUpdateDialog,
+    )
+  }
 
   var currentTab by remember { mutableStateOf(MainTab.TODAY) }
   var subScreen by remember { mutableStateOf(SubScreen.NONE) }
@@ -170,6 +197,7 @@ private fun MedTraceRootApp(
         viewModel.refreshMissedOverdueTasks()
       }
       if (event == Lifecycle.Event.ON_START) {
+        settingsViewModel.triggerAutoUpdateCheck()
         settingsViewModel.triggerForegroundLogSync()
         settingsViewModel.triggerForegroundCloudSync()
       }
@@ -346,12 +374,6 @@ private fun MedTraceRootApp(
                 uiState = uiState,
                 transcribingOrderId = transcribingOrderId,
                 onOpenAdherenceReport = { subScreen = SubScreen.ADHERENCE_REPORT },
-                onLaunchAiWithContext = { daysLimit, rangeLabel, count ->
-                  aiContextDaysLimit = daysLimit
-                  aiContextRangeLabel = rangeLabel
-                  currentTab = MainTab.AI
-                  viewModel.showMessage("已携带$rangeLabel $count 条事件跳转 AI 问诊")
-                },
                 onUpdateVisit = viewModel::updateVisit,
                 onDeleteVisit = viewModel::deleteVisit,
                 onUpdateDoctorOrder = viewModel::updateDoctorOrder,

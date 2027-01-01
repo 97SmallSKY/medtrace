@@ -11,6 +11,7 @@ import java.net.URI
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.secureSettingsDataStore by preferencesDataStore(name = "medtrace_secure_settings")
@@ -51,6 +52,9 @@ data class AppConfig(
   val googleAvatarUrl: String = "",
   val googleSignedIn: Boolean = false,
   val githubRepo: String = DEFAULT_GITHUB_REPO,
+  val dismissedUpdateTag: String = "",
+  val dismissedUpdateAt: Long = 0L,
+  val lastCloudSyncHash: String = "",
   val lastUpdateCheckedAt: Long = 0L,
   val latestVersionTag: String = "",
   val latestApkUrl: String = "",
@@ -158,6 +162,10 @@ class SecureConfigStore(private val context: Context) {
   private val dataStore = context.secureSettingsDataStore
 
   private object Keys {
+    val AI_SUGGESTED_QUESTIONS = stringPreferencesKey("ai_suggested_questions")
+    val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
+    val DISMISSED_UPDATE_AT = longPreferencesKey("dismissed_update_at")
+    val LAST_CLOUD_SYNC_HASH = stringPreferencesKey("last_cloud_sync_hash")
     val AI_PROVIDER = stringPreferencesKey("ai_provider")
     val AI_BASE_URL = stringPreferencesKey("ai_base_url")
     val AI_TOKEN_ENC = stringPreferencesKey("ai_token_enc")
@@ -225,6 +233,9 @@ class SecureConfigStore(private val context: Context) {
         googleSignedIn = prefs[Keys.GOOGLE_SIGNED_IN] ?: false,
         githubRepo = prefs[Keys.GITHUB_REPO]?.takeIf { it.isNotBlank() } ?: AppConfig.DEFAULT_GITHUB_REPO,
         lastUpdateCheckedAt = prefs[Keys.LAST_UPDATE_CHECK] ?: 0L,
+        dismissedUpdateTag = prefs[Keys.DISMISSED_UPDATE_TAG].orEmpty(),
+        dismissedUpdateAt = prefs[Keys.DISMISSED_UPDATE_AT] ?: 0L,
+        lastCloudSyncHash = prefs[Keys.LAST_CLOUD_SYNC_HASH].orEmpty(),
         latestVersionTag = prefs[Keys.LATEST_VERSION_TAG].orEmpty(),
         latestApkUrl = prefs[Keys.LATEST_APK_URL].orEmpty(),
         latestApkSize = prefs[Keys.LATEST_APK_SIZE] ?: 0L,
@@ -235,6 +246,26 @@ class SecureConfigStore(private val context: Context) {
             ?: AppConfig.DEFAULT_AI_PROMPT_TEMPLATE,
       )
     }
+
+  suspend fun getAiSuggestedQuestions(): List<String> {
+    val questions = JSONArray(dataStore.data.first()[Keys.AI_SUGGESTED_QUESTIONS] ?: "[]")
+    return List(questions.length()) { questions.getString(it) }
+  }
+
+  suspend fun saveAiSuggestedQuestions(questions: List<String>) {
+    dataStore.edit { it[Keys.AI_SUGGESTED_QUESTIONS] = JSONArray(questions).toString() }
+  }
+
+  suspend fun dismissUpdatePrompt(versionTag: String, dismissedAt: Long = System.currentTimeMillis()) {
+    dataStore.edit {
+      it[Keys.DISMISSED_UPDATE_TAG] = versionTag
+      it[Keys.DISMISSED_UPDATE_AT] = dismissedAt
+    }
+  }
+
+  suspend fun saveLastCloudSyncHash(hash: String) {
+    dataStore.edit { it[Keys.LAST_CLOUD_SYNC_HASH] = hash }
+  }
 
   suspend fun getCurrentConfig(): AppConfig = configFlow.first()
 
@@ -291,7 +322,9 @@ class SecureConfigStore(private val context: Context) {
 
   suspend fun updateSyncServerConfig(baseUrl: String, token: String?, enabled: Boolean) {
     dataStore.edit { prefs ->
-      prefs[Keys.SYNC_BASE_URL] = UrlValidator.normalizeBaseUrl(baseUrl)
+      val url = UrlValidator.normalizeBaseUrl(baseUrl)
+      if (url != prefs[Keys.SYNC_BASE_URL] || token != null) prefs.remove(Keys.LAST_CLOUD_SYNC_HASH)
+      prefs[Keys.SYNC_BASE_URL] = url
       if (token != null) {
         prefs[Keys.SYNC_TOKEN_ENC] = if (token.isBlank()) "" else CryptoManager.encrypt(token.trim())
       }
@@ -438,11 +471,13 @@ class SecureConfigStore(private val context: Context) {
       if (syncObj != null) {
         var sectionTouched = false
         if (syncBaseUrl != null) {
+          if (syncBaseUrl != prefs[Keys.SYNC_BASE_URL]) prefs.remove(Keys.LAST_CLOUD_SYNC_HASH)
           prefs[Keys.SYNC_BASE_URL] = syncBaseUrl
           updatedFieldCount++
           sectionTouched = true
         }
         syncObj.optNonBlankString("token")?.let { token ->
+          prefs.remove(Keys.LAST_CLOUD_SYNC_HASH)
           prefs[Keys.SYNC_TOKEN_ENC] = CryptoManager.encrypt(token)
           updatedFieldCount++
           sectionTouched = true

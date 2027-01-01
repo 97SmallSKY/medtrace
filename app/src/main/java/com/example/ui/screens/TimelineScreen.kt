@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -29,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DateRange
@@ -37,21 +34,17 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -62,8 +55,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -126,7 +117,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 
-private enum class TimelineFilter(val label: String) {
+internal enum class TimelineFilter(val label: String) {
   ALL("全部"),
   VISIT("就诊"),
   MED("服药"),
@@ -163,13 +154,12 @@ sealed interface TimelineDateRange {
   }
 }
 
-private sealed interface TimelineEvent {
+internal sealed interface TimelineEvent {
   val key: String
   val timestamp: Long
   val dateIso: String
   val filter: TimelineFilter
   val dotColor: Color
-  val summaryTitle: String
 
   data class Visit(
     val visit: MedicalVisitEntity,
@@ -180,7 +170,6 @@ private sealed interface TimelineEvent {
     override val dateIso: String = DateUtils.formatIsoDate(visit.visitTime)
     override val filter: TimelineFilter = TimelineFilter.VISIT
     override val dotColor: Color = MedRed // 红=就诊
-    override val summaryTitle: String = "${visit.hospital}·${visit.department}：${visit.diagnosis}"
   }
 
   data class MedAggregated(
@@ -205,7 +194,6 @@ private sealed interface TimelineEvent {
         delayedCount > 0 -> MedAmber
         else -> MedGreen
       }
-    override val summaryTitle: String = "$dateIso $medName · $doseFormula"
   }
 
   data class OrderNote(val order: DoctorOrderEntity) : TimelineEvent {
@@ -214,7 +202,6 @@ private sealed interface TimelineEvent {
     override val dateIso: String = DateUtils.formatIsoDate(order.recordedAt)
     override val filter: TimelineFilter = TimelineFilter.ORDER
     override val dotColor: Color = MedAmber // 橙=医嘱/调整
-    override val summaryTitle: String = "医嘱记录：${order.title}"
   }
 
   data class Checkup(val checkup: CheckupRecordEntity) : TimelineEvent {
@@ -223,7 +210,6 @@ private sealed interface TimelineEvent {
     override val dateIso: String = checkup.scheduledDate
     override val filter: TimelineFilter = TimelineFilter.CHECKUP
     override val dotColor: Color = appointmentColor(checkup.appointmentType)
-    override val summaryTitle: String = "${AppointmentType.shortLabel(checkup.appointmentType)}：${checkup.title}"
   }
 
   data class AiAdvice(val advice: AiAdviceEntity) : TimelineEvent {
@@ -232,8 +218,59 @@ private sealed interface TimelineEvent {
     override val dateIso: String = DateUtils.formatIsoDate(advice.createdAt)
     override val filter: TimelineFilter = TimelineFilter.AI_ADVICE
     override val dotColor: Color = MedPurple // 靛紫=AI建议
-    override val summaryTitle: String = "AI建议：${advice.questionSummary}"
   }
+}
+
+internal fun buildTimelineEvents(uiState: TodayUiState): List<TimelineEvent> {
+  val imageByVisit = uiState.allImages.groupBy { it.visitId }
+  val medUnitMap = uiState.allMedications.associate { it.id to it.unit }
+  val events = mutableListOf<TimelineEvent>()
+
+  uiState.allVisits.forEach { visit ->
+    val thumb = imageByVisit[visit.id]?.firstOrNull()?.localPath
+    events.add(TimelineEvent.Visit(visit, thumb))
+  }
+  uiState.doctorOrders.forEach { order ->
+    events.add(TimelineEvent.OrderNote(order))
+  }
+  uiState.allCheckups.forEach { checkup ->
+    events.add(TimelineEvent.Checkup(checkup))
+  }
+  uiState.aiAdvice.forEach { advice ->
+    events.add(TimelineEvent.AiAdvice(advice))
+  }
+
+  // Completely exclude PENDING logs from Timeline (pending stays strictly on 01 今日)
+  val completedLogs = uiState.allLogs.filter { it.status != MedStatus.DELETED && it.status != MedStatus.PENDING }
+  val groupedLogs =
+    completedLogs.groupBy { log ->
+      val medKey = log.medicationId?.toString() ?: log.medicationNameSnapshot
+      log.scheduledDate to medKey
+    }
+  groupedLogs.forEach { (keyPair, logs) ->
+    if (logs.isEmpty()) return@forEach
+    val (dateIso, medKey) = keyPair
+    val first = logs.first()
+    val unit = first.medicationId?.let { medUnitMap[it] } ?: "片"
+    val doseFormula = formatDoseFormula(logs, unit)
+    val latestTs = logs.maxOf { it.scheduledAt }
+    events.add(
+      TimelineEvent.MedAggregated(
+        dateIso = dateIso,
+        medKey = medKey,
+        medName = first.medicationNameSnapshot,
+        unit = unit,
+        timestamp = latestTs,
+        logs = logs,
+        doseFormula = doseFormula,
+        takenCount = logs.count { it.status == MedStatus.TAKEN },
+        delayedCount = logs.count { it.status == MedStatus.DELAYED },
+        skippedCount = logs.count { it.status == MedStatus.SKIPPED },
+        missedCount = logs.count { it.status == MedStatus.MISSED },
+      )
+    )
+  }
+  return events.sortedBy { it.timestamp }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -243,7 +280,6 @@ fun TimelineScreen(
   uiState: TodayUiState,
   transcribingOrderId: Long? = null,
   onOpenAdherenceReport: () -> Unit,
-  onLaunchAiWithContext: (daysLimit: Int?, rangeLabel: String, eventCount: Int) -> Unit,
   onUpdateVisit: (MedicalVisitEntity) -> Unit,
   onDeleteVisit: (Long) -> Unit,
   onUpdateDoctorOrder: (DoctorOrderEntity) -> Unit,
@@ -280,10 +316,8 @@ fun TimelineScreen(
   var activeFilter by remember { mutableStateOf(TimelineFilter.ALL) }
   var dateRange by remember { mutableStateOf<TimelineDateRange>(TimelineDateRange.LastDays(30)) }
   var selectedLocatorKey by remember { mutableStateOf<String?>(null) }
-  var showContextPicker by remember { mutableStateOf(false) }
   var showCustomDaysDialog by remember { mutableStateOf(false) }
   var showDateRangePicker by remember { mutableStateOf(false) }
-  val excludedKeys = remember { mutableStateListOf<String>() }
 
   // Interactive detail sheets
   var openedVisit by remember { mutableStateOf<MedicalVisitEntity?>(null) }
@@ -310,59 +344,11 @@ fun TimelineScreen(
       uiState.allMedications,
     ) {
       derivedStateOf {
-        val imageByVisit = uiState.allImages.groupBy { it.visitId }
-        val medUnitMap = uiState.allMedications.associate { it.id to it.unit }
-        val events = mutableListOf<TimelineEvent>()
-
-        uiState.allVisits.forEach { visit ->
-          val thumb = imageByVisit[visit.id]?.firstOrNull()?.localPath
-          events.add(TimelineEvent.Visit(visit, thumb))
-        }
-        uiState.doctorOrders.forEach { order ->
-          events.add(TimelineEvent.OrderNote(order))
-        }
-        uiState.allCheckups.forEach { checkup ->
-          events.add(TimelineEvent.Checkup(checkup))
-        }
-        uiState.aiAdvice.forEach { advice ->
-          events.add(TimelineEvent.AiAdvice(advice))
-        }
-
-        // Completely exclude PENDING logs from Timeline (pending stays strictly on 01 今日)
-        val completedLogs = uiState.allLogs.filter { it.status != MedStatus.DELETED && it.status != MedStatus.PENDING }
-        val groupedLogs =
-          completedLogs.groupBy { log ->
-            val medKey = log.medicationId?.toString() ?: log.medicationNameSnapshot
-            log.scheduledDate to medKey
-          }
-        groupedLogs.forEach { (keyPair, logs) ->
-          if (logs.isEmpty()) return@forEach
-          val (dateIso, medKey) = keyPair
-          val first = logs.first()
-          val unit = first.medicationId?.let { medUnitMap[it] } ?: "片"
-          val doseFormula = formatDoseFormula(logs, unit)
-          val latestTs = logs.maxOf { it.scheduledAt }
-          events.add(
-            TimelineEvent.MedAggregated(
-              dateIso = dateIso,
-              medKey = medKey,
-              medName = first.medicationNameSnapshot,
-              unit = unit,
-              timestamp = latestTs,
-              logs = logs,
-              doseFormula = doseFormula,
-              takenCount = logs.count { it.status == MedStatus.TAKEN },
-              delayedCount = logs.count { it.status == MedStatus.DELAYED },
-              skippedCount = logs.count { it.status == MedStatus.SKIPPED },
-              missedCount = logs.count { it.status == MedStatus.MISSED },
-            )
-          )
-        }
-        events.sortedByDescending { it.timestamp }
+        buildTimelineEvents(uiState)
       }
     }
 
-  // Real-time synchronized range filtering for Minimap + Event List + AI Context Bar
+  // Real-time synchronized range filtering for Minimap + Event List
   val rangeEvents by
     remember(allEvents, dateRange) {
       derivedStateOf {
@@ -385,11 +371,6 @@ fun TimelineScreen(
       }
     }
 
-  val selectedContextCount by
-    remember(rangeEvents, excludedKeys.size) {
-      derivedStateOf { rangeEvents.count { it.key !in excludedKeys } }
-    }
-
   // Fixed header item count before event list items:
   // 0: header, 1: adherence_summary, 2: date_range_bar, 3: minimap, 4: filter_chips
   val listHeaderOffset = 5
@@ -398,7 +379,7 @@ fun TimelineScreen(
     LazyColumn(
       state = listState,
       modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       item(key = "header", contentType = "header") {
@@ -408,9 +389,6 @@ fun TimelineScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Text("时间线", style = MaterialTheme.typography.headlineLarge, color = MedTextPrimary)
-          IconButton(onClick = { showContextPicker = true }) {
-            Icon(Icons.Rounded.MoreHoriz, contentDescription = "筛选时间范围与上下文", tint = MedTextPrimary)
-          }
         }
       }
 
@@ -636,93 +614,6 @@ fun TimelineScreen(
         }
       }
     }
-
-    // Bottom floating AI context bar synced with active dateRange
-    Surface(
-      modifier =
-        Modifier.align(Alignment.BottomCenter)
-          .fillMaxWidth()
-          .padding(horizontal = 14.dp, vertical = 12.dp),
-      shape = RoundedCornerShape(28.dp),
-      color = MedSurface,
-      shadowElevation = 6.dp,
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Row(
-          modifier =
-            Modifier.weight(1f)
-              .clip(RoundedCornerShape(14.dp))
-              .clickable { showContextPicker = true }
-              .padding(horizontal = 6.dp, vertical = 8.dp)
-              .testTag("timeline_context_selector"),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "已选${dateRange.label} ",
-            style = MaterialTheme.typography.bodySmall,
-            color = MedTextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = "$selectedContextCount",
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-            color = MedTextPrimary,
-          )
-          Text(
-            text = " 条",
-            style = MaterialTheme.typography.bodySmall,
-            color = MedTextPrimary,
-          )
-          Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "调整事件范围", tint = MedTextSecondary, modifier = Modifier.size(18.dp))
-        }
-
-        Button(
-          onClick = {
-            val daysLimit = (dateRange as? TimelineDateRange.LastDays)?.days
-            onLaunchAiWithContext(daysLimit, dateRange.label, selectedContextCount)
-          },
-          shape = RoundedCornerShape(22.dp),
-          colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-          modifier = Modifier.height(44.dp).testTag("timeline_ask_ai_button"),
-        ) {
-          Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("发起 AI 问诊", style = MaterialTheme.typography.labelLarge)
-          Spacer(modifier = Modifier.width(4.dp))
-          Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-        }
-      }
-    }
-  }
-
-  if (showContextPicker) {
-    ContextSelectionDialog(
-      currentRange = dateRange,
-      events = rangeEvents,
-      excludedKeys = excludedKeys,
-      onSelectRange = {
-        dateRange = it
-        selectedLocatorKey = null
-      },
-      onOpenCustomDays = {
-        showContextPicker = false
-        showCustomDaysDialog = true
-      },
-      onOpenDateRangePicker = {
-        showContextPicker = false
-        showDateRangePicker = true
-      },
-      onToggleKey = { key ->
-        if (key in excludedKeys) excludedKeys.remove(key) else excludedKeys.add(key)
-      },
-      onDismiss = { showContextPicker = false },
-    )
   }
 
   if (showCustomDaysDialog) {
@@ -1456,84 +1347,5 @@ private fun CustomDaysInputDialog(
       }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = MedTextSecondary) } },
-  )
-}
-
-@Composable
-private fun ContextSelectionDialog(
-  currentRange: TimelineDateRange,
-  events: List<TimelineEvent>,
-  excludedKeys: List<String>,
-  onSelectRange: (TimelineDateRange) -> Unit,
-  onOpenCustomDays: () -> Unit,
-  onOpenDateRangePicker: () -> Unit,
-  onToggleKey: (String) -> Unit,
-  onDismiss: () -> Unit,
-) {
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = MedSurface,
-    title = { Text("调整传入 AI 的病历范围") },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          item(key = "p7") {
-            RangeChip(
-              "近 7 天",
-              currentRange is TimelineDateRange.LastDays && currentRange.days == 7,
-              { onSelectRange(TimelineDateRange.LastDays(7)) },
-            )
-          }
-          item(key = "p30") {
-            RangeChip(
-              "近 30 天",
-              currentRange is TimelineDateRange.LastDays && currentRange.days == 30,
-              { onSelectRange(TimelineDateRange.LastDays(30)) },
-            )
-          }
-          item(key = "pall") {
-            RangeChip("全部", currentRange is TimelineDateRange.All, { onSelectRange(TimelineDateRange.All) })
-          }
-          item(key = "pcustom") {
-            RangeChip("自定义近 N 天", false, onOpenCustomDays)
-          }
-          item(key = "ppick") {
-            RangeChip("指定时间段", false, onOpenDateRangePicker)
-          }
-        }
-        Text(
-          "当前范围：${currentRange.label}（共 ${events.size} 条，默认全选）",
-          style = MaterialTheme.typography.bodySmall,
-          color = MedTextSecondary,
-        )
-        LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
-          items(items = events, key = { it.key }) { event ->
-            val checked = event.key !in excludedKeys
-            Row(
-              modifier = Modifier.fillMaxWidth().clickable { onToggleKey(event.key) }.padding(vertical = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Checkbox(
-                checked = checked,
-                onCheckedChange = { onToggleKey(event.key) },
-                colors = CheckboxDefaults.colors(checkedColor = MedRed),
-              )
-              Text(
-                event.summaryTitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MedTextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-        }
-      }
-    },
-    confirmButton = {
-      Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = MedRed)) {
-        Text("完成")
-      }
-    },
   )
 }

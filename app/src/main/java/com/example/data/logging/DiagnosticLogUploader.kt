@@ -34,7 +34,7 @@ sealed interface LogUploadResult {
 object DiagnosticLogUploader {
   private const val BATCH_SIZE = 200
   private const val MAX_BATCHES_PER_RUN = 10
-  private const val AUTO_SYNC_MIN_INTERVAL_MS = 15_000L
+  private const val AUTO_SYNC_MIN_INTERVAL_MS = 120_000L
 
   private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
   private val uploadingFlag = AtomicBoolean(false)

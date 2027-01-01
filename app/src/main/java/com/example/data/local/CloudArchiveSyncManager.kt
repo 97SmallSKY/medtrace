@@ -7,6 +7,7 @@ import com.example.reminder.ReminderScheduler
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -70,6 +71,20 @@ object CloudArchiveSyncManager {
       }
     }
     return result
+  }
+
+  fun computeArchiveHash(archive: JSONObject): String {
+    // JSON 对象按字段名排序，数组保留原顺序。
+    fun canonical(value: Any): String = when (value) {
+      is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") { key ->
+        JSONObject.quote(key) + ":" + canonical(value.get(key))
+      }
+      is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
+      is String -> JSONObject.quote(value)
+      else -> value.toString()
+    }
+    return MessageDigest.getInstance("SHA-256").digest(canonical(archive).toByteArray())
+      .joinToString("") { "%02x".format(it) }
   }
 
   suspend fun exportArchiveJson(db: MedTraceDatabase): JSONObject = db.withTransaction {

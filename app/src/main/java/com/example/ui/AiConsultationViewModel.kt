@@ -13,7 +13,6 @@ import com.example.util.AiSuggestedQuestionsHelper
 import com.example.util.AssembledContext
 import com.example.util.TimelineContextBuilder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -65,10 +64,10 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
   val isLoadingSuggestions: StateFlow<Boolean> = _isLoadingSuggestions.asStateFlow()
   private val _suggestionsError = MutableStateFlow<String?>(null)
   val suggestionsError: StateFlow<String?> = _suggestionsError.asStateFlow()
-  private var suggestionsJob: Job? = null
 
   init {
     viewModelScope.launch {
+      _suggestedQuestions.value = app.container.configStore.getAiSuggestedQuestions()
       var configured = false
       app.container.configStore.configFlow.collect { config ->
         if (configured != config.isAiConfigured) {
@@ -114,13 +113,6 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
     _suggestionsError.value = null
   }
 
-  fun resetSuggestions() {
-    suggestionsJob?.cancel()
-    _isLoadingSuggestions.value = false
-    _suggestedQuestions.value = emptyList()
-    dismissSuggestionsError()
-  }
-
   fun generateSuggestedQuestions(config: AppConfig, assembledContext: AssembledContext) {
     if (!config.isAiConfigured) {
       _showUnconfiguredDialog.value = true
@@ -133,7 +125,7 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
     if (_isLoadingSuggestions.value) return
     _isLoadingSuggestions.value = true
     dismissSuggestionsError()
-    suggestionsJob = viewModelScope.launch {
+    viewModelScope.launch {
       AiChatClient.sendChat(config, AiSuggestedQuestionsHelper.buildSuggestionMessages(assembledContext))
         .onSuccess { reply ->
           val questions = AiSuggestedQuestionsHelper.parseSuggestedQuestions(reply)
@@ -141,6 +133,7 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
             _suggestionsError.value = "AI 未返回可用的建议提问，请重试"
           } else {
             _suggestedQuestions.value = questions
+            app.container.configStore.saveAiSuggestedQuestions(questions)
           }
         }
         .onFailure {

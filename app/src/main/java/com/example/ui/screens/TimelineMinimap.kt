@@ -49,7 +49,7 @@ data class MinimapPoint(
   val dotColor: Color,
 )
 
-private data class TimelineLocatorCapsule(
+internal data class TimelineLocatorCapsule(
   val key: String,
   val label: String,
   val year: Int,
@@ -58,10 +58,59 @@ private data class TimelineLocatorCapsule(
   val targetEventKey: String,
 )
 
+internal fun buildTimelineCapsules(
+  points: List<MinimapPoint>,
+  useYearMonthMode: Boolean,
+): List<TimelineLocatorCapsule> {
+  val cal = Calendar.getInstance()
+  return if (useYearMonthMode) {
+    val distinctYears =
+      points.map {
+        cal.timeInMillis = it.timestamp
+        cal.get(Calendar.YEAR)
+      }.distinct()
+    val showYearInLabel = distinctYears.size > 1
+    points
+      .groupBy { pt ->
+        cal.timeInMillis = pt.timestamp
+        cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1)
+      }
+      .map { (ym, list) ->
+        val (year, month) = ym
+        val earliest = list.minBy { it.timestamp }
+        TimelineLocatorCapsule(
+          key = String.format("%04d-%02d", year, month),
+          label = if (showYearInLabel || month == 12 || month == 1) "${year}年${month}月" else "${month}月",
+          year = year,
+          count = list.size,
+          colors = list.map { it.dotColor }.distinct(),
+          targetEventKey = earliest.eventKey,
+        )
+      }
+      .sortedBy { it.key }
+  } else {
+    points
+      .groupBy { pt -> DateUtils.formatIsoDate(pt.timestamp) }
+      .map { (iso, list) ->
+        cal.timeInMillis = list.first().timestamp
+        val earliest = list.minBy { it.timestamp }
+        TimelineLocatorCapsule(
+          key = iso,
+          label = DateUtils.formatShortMonthDay(earliest.timestamp),
+          year = cal.get(Calendar.YEAR),
+          count = list.size,
+          colors = list.map { it.dotColor }.distinct(),
+          targetEventKey = earliest.eventKey,
+        )
+      }
+      .sortedBy { it.key }
+  }
+}
+
 /**
  * 极简紧凑的时间线定位胶囊条（支持一键收起/展开）：
- * - 跨度 > 45 天（或「全部」）：年份切换芯片（仅跨年时显示）+ 月份定位胶囊（如 2026年12月、11月）
- * - 跨度 ≤ 45 天：按有记录的日期展示紧凑日期胶囊（如 12/31、12/20、12/16）
+ * - 跨度 > 45 天（或「全部」）：年份切换芯片（仅跨年时显示）+ 月份定位胶囊（如 2026年11月、12月）
+ * - 跨度 ≤ 45 天：按有记录的日期展示紧凑日期胶囊（如 12/16、12/20、12/31）
  * 点击任意胶囊立即平滑滚动定位到对应时间段。
  */
 @Composable
@@ -89,55 +138,10 @@ fun TimelineOverviewMinimap(
 
   val capsules =
     remember(points, useYearMonthMode) {
-      if (points.isEmpty()) emptyList()
-      else {
-        val cal = Calendar.getInstance()
-        if (useYearMonthMode) {
-          val distinctYears =
-            points.map {
-              cal.timeInMillis = it.timestamp
-              cal.get(Calendar.YEAR)
-            }.distinct()
-          val showYearInLabel = distinctYears.size > 1
-          points
-            .groupBy { pt ->
-              cal.timeInMillis = pt.timestamp
-              cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1)
-            }
-            .map { (ym, list) ->
-              val (year, month) = ym
-              val newest = list.maxBy { it.timestamp }
-              TimelineLocatorCapsule(
-                key = String.format("%04d-%02d", year, month),
-                label = if (showYearInLabel || month == 12 || month == 1) "${year}年${month}月" else "${month}月",
-                year = year,
-                count = list.size,
-                colors = list.map { it.dotColor }.distinct(),
-                targetEventKey = newest.eventKey,
-              )
-            }
-            .sortedByDescending { it.key }
-        } else {
-          points
-            .groupBy { pt -> DateUtils.formatIsoDate(pt.timestamp) }
-            .map { (iso, list) ->
-              cal.timeInMillis = list.first().timestamp
-              val newest = list.maxBy { it.timestamp }
-              TimelineLocatorCapsule(
-                key = iso,
-                label = DateUtils.formatShortMonthDay(newest.timestamp),
-                year = cal.get(Calendar.YEAR),
-                count = list.size,
-                colors = list.map { it.dotColor }.distinct(),
-                targetEventKey = newest.eventKey,
-              )
-            }
-            .sortedByDescending { it.key }
-        }
-      }
+      buildTimelineCapsules(points, useYearMonthMode)
     }
 
-  val years = remember(capsules) { capsules.map { it.year }.distinct().sortedDescending() }
+  val years = remember(capsules) { capsules.map { it.year }.distinct().sorted() }
   var selectedYear by remember(years) { mutableStateOf(years.firstOrNull()) }
   val visibleCapsules =
     remember(capsules, years, selectedYear, useYearMonthMode) {

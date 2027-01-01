@@ -25,7 +25,10 @@ import com.example.data.remote.GitHubCheckResult
 import com.example.data.remote.GitHubUpdater
 import com.example.data.remote.SelfHostedDataSyncClient
 import com.example.data.remote.ServerConnectionTester
+import com.example.reminder.ReminderHealthStatus
 import com.example.reminder.ReminderScheduler
+import com.example.reminder.ReminderSyncResult
+import com.example.reminder.reminderErrorDetail
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -64,11 +67,10 @@ sealed interface UpdateUiState {
 
 data class SettingsUiState(
   val config: AppConfig = AppConfig(),
-  val hasNotificationPermission: Boolean = false,
-  val canScheduleExactAlarms: Boolean = false,
-  val canUseFullScreenIntent: Boolean = false,
+  val reminderHealth: ReminderHealthStatus = ReminderHealthStatus(),
+  val reminderSync: ReminderSyncResult? = null,
+  val reminderFeedback: String = "",
   val canInstallPackages: Boolean = false,
-  val activeScheduledAlarmCount: Int = 0,
   val aiTestState: TestBadgeState = TestBadgeState.Idle,
   val imageTestState: TestBadgeState = TestBadgeState.Idle,
   val backupState: TestBadgeState = TestBadgeState.Idle,
@@ -90,9 +92,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   private val syncClient = SelfHostedDataSyncClient()
 
   private data class PermissionSnapshot(
-    val hasNotification: Boolean,
-    val canExactAlarm: Boolean,
-    val canFullScreenIntent: Boolean,
+    val health: ReminderHealthStatus,
     val canInstallPackages: Boolean,
   )
 
@@ -107,13 +107,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   private val _permissions =
     MutableStateFlow(
       PermissionSnapshot(
-        hasNotification = ReminderScheduler.hasNotificationPermission(application),
-        canExactAlarm = ReminderScheduler.canScheduleExactAlarms(application),
-        canFullScreenIntent = ReminderScheduler.canUseFullScreenIntent(application),
+        health = ReminderScheduler.getReminderHealth(application),
         canInstallPackages = GitHubUpdater.canInstallPackages(application),
       )
     )
-  private val _alarmCount = MutableStateFlow(0)
+  private val _reminderFeedback = MutableStateFlow("")
   private val _aiTestState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _imageTestState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
   private val _backupState = MutableStateFlow<TestBadgeState>(TestBadgeState.Idle)
@@ -139,7 +137,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     combine(
       configStore.configFlow,
       _permissions,
-      _alarmCount,
+      ReminderScheduler.latestSync,
       _aiTestState,
       _imageTestState,
       _fetchedModels,
@@ -147,10 +145,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       _updateState,
       _isSigningIn,
       auxFlow,
+      _reminderFeedback,
     ) { values ->
       val config = values[0] as AppConfig
       val perms = values[1] as PermissionSnapshot
-      val alarmCount = values[2] as Int
+      val sync = values[2] as ReminderSyncResult?
       val aiTest = values[3] as TestBadgeState
       val imgTest = values[4] as TestBadgeState
       @Suppress("UNCHECKED_CAST")
@@ -178,11 +177,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
       SettingsUiState(
         config = config,
-        hasNotificationPermission = perms.hasNotification,
-        canScheduleExactAlarms = perms.canExactAlarm,
-        canUseFullScreenIntent = perms.canFullScreenIntent,
+        reminderHealth = perms.health,
+        reminderSync = sync?.takeIf { it.health.canScheduleExactAlarms == perms.health.canScheduleExactAlarms },
+        reminderFeedback = values[10] as String,
         canInstallPackages = perms.canInstallPackages,
-        activeScheduledAlarmCount = alarmCount,
         aiTestState = aiTest,
         imageTestState = imgTest,
         syncTestState = aux.syncTest,
@@ -204,43 +202,40 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
   init {
     refreshLocalBackups()
-    refreshPermissions()
-    syncReminders(silent = true)
   }
 
   fun clearFeedback() {
     _feedbackMessage.value = null
   }
 
-  fun refreshPermissions() {
-    val ctx = getApplication<Application>()
-    _permissions.value =
-      PermissionSnapshot(
-        hasNotification = ReminderScheduler.hasNotificationPermission(ctx),
-        canExactAlarm = ReminderScheduler.canScheduleExactAlarms(ctx),
-        canFullScreenIntent = ReminderScheduler.canUseFullScreenIntent(ctx),
-        canInstallPackages = GitHubUpdater.canInstallPackages(ctx),
-      )
+  fun refreshReminderPermissions() {
+    val previous = _permissions.value.health
+    val health = ReminderScheduler.getReminderHealth(app)
+    _permissions.value = PermissionSnapshot(health, GitHubUpdater.canInstallPackages(app))
+    if (health != previous) _reminderFeedback.value = ""
+    if (previous.canScheduleExactAlarms != health.canScheduleExactAlarms) syncLocalReminders()
   }
 
-  fun syncReminders(silent: Boolean = false) {
+  fun syncLocalReminders() {
     viewModelScope.launch {
       try {
-        val count = ReminderScheduler.scheduleAllActiveReminders(getApplication(), database)
-        _alarmCount.value = count
-        if (!silent) {
-          DiagnosticLogger.info(LogTag.NOTIFY, "手动同步本地定时提醒：$count 项")
-          _feedbackMessage.value =
-            if (count > 0) "已同步 $count 个用药与复查精确提醒"
-            else "当前无启用的服药或复查提醒"
-        }
-      } catch (e: Exception) {
-        DiagnosticLogger.error(LogTag.NOTIFY, "同步本地定时提醒失败", throwable = e)
-        if (!silent) {
-          _feedbackMessage.value = "同步提醒失败：${e.localizedMessage ?: e.javaClass.simpleName}"
-        }
+        val result = ReminderScheduler.scheduleAllActiveRemindersDetailed(app, database)
+        _permissions.value = _permissions.value.copy(health = result.health)
+        _reminderFeedback.value = ""
+        _feedbackMessage.value = result.message
+      } catch (e: RuntimeException) {
+        DiagnosticLogger.error(LogTag.NOTIFY, "sync result=FAILED", errorDetail = e.reminderErrorDetail())
+        _reminderFeedback.value = "提醒同步失败，请重新同步"
       }
     }
+  }
+
+  fun runTestNotification() {
+    _reminderFeedback.value = ReminderScheduler.sendTestNotificationNow(app).message
+  }
+
+  fun scheduleTestOverdueAlarm() {
+    _reminderFeedback.value = ReminderScheduler.scheduleTestOverdueAlarm(app).message
   }
 
   fun saveAiConfig(baseUrl: String, tokenInput: String?, model: String, provider: String? = null) {
@@ -683,7 +678,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
   fun installDownloadedApk(apkFile: File) {
     val ctx = getApplication<Application>()
-    refreshPermissions()
+    refreshReminderPermissions()
     if (!GitHubUpdater.canInstallPackages(ctx)) {
       _feedbackMessage.value = "请先允许“安装未知应用”权限，返回后点击安装"
       GitHubUpdater.openUnknownSourcesSettings(ctx)

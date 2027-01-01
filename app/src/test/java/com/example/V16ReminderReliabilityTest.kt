@@ -1,0 +1,295 @@
+package com.example
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.config.AppConfig
+import com.example.data.local.DateUtils
+import com.example.data.local.MedStatus
+import com.example.data.local.MedTraceDatabase
+import com.example.data.local.MedicationEntity
+import com.example.data.local.MedicationLogEntity
+import com.example.data.local.MedicationScheduleEntity
+import com.example.data.local.OverdueMode
+import com.example.data.local.replacedScheduleIds
+import com.example.reminder.AlarmReceiver
+import com.example.reminder.ReminderHealthStatus
+import com.example.reminder.ReminderScheduler
+import com.example.reminder.ReminderSyncResult
+import com.example.reminder.findMissedOverdueTasks
+import com.example.reminder.missedReminderKey
+import com.example.reminder.reminderErrorDetail
+import com.example.ui.TodayItem
+import com.example.ui.TodayUiState
+import com.example.ui.screens.SavedPlanReminderDialog
+import com.example.ui.screens.TodayScreen
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlarmManager
+
+class V16ReminderReliabilityTest {
+  private val today = "2027-01-01"
+  private val medicine = MedicationEntity(
+    id = 3, name = "示例药品", shortName = "示例", specification = "256 mg", remainingCount = 10.0,
+  )
+  private val plan = MedicationScheduleEntity(
+    id = 7, medicationId = medicine.id, timeOfDay = "13:00", overdueGraceMinutes = 90,
+  )
+  private val log = MedicationLogEntity(
+    scheduleId = plan.id, medicationId = medicine.id, medicationNameSnapshot = medicine.name,
+    shortNameSnapshot = medicine.shortName, specSnapshot = medicine.specification, doseNoteSnapshot = "饭后",
+    scheduledDate = today, scheduledTimeOfDay = plan.timeOfDay,
+    scheduledAt = DateUtils.epochForIsoAndTime(today, plan.timeOfDay),
+  )
+  private val ready = ReminderHealthStatus(
+    notificationPermissionGranted = true, notificationsEnabled = true, regularChannelEnabled = true,
+    overdueChannelEnabled = true, canScheduleExactAlarms = true,
+  )
+
+  @Test fun syncReportsActualRegistrationEvenWhenPermissionCheckPassed() {
+    assertEquals("已精确安排 3 项提醒", ReminderSyncResult(3, 3, 0, ready).message)
+    val partial = ReminderSyncResult(3, 2, 1, ready).message
+    assertTrue(partial.contains("1 项未能精确安排"))
+    val denied = ReminderSyncResult(3, 0, 3, ready.copy(canScheduleExactAlarms = false)).message
+    assertTrue(denied.contains("未开精确闹钟"))
+    for (message in listOf(partial, denied)) {
+      assertTrue(message.contains("延迟或漏响"))
+      assertFalse(message.contains("已精确安排"))
+    }
+  }
+
+  @Test fun coreHealthNeedsBothChannelsButNotOptionalFullScreenOrBatteryExemption() {
+    assertTrue(ready.isCoreReminderReady)
+    assertFalse(ready.copy(notificationPermissionGranted = false).isNotificationReady)
+    assertFalse(ready.copy(notificationsEnabled = false).isNotificationReady)
+    val disabled = ready.copy(regularChannelEnabled = false, overdueChannelEnabled = false, canScheduleExactAlarms = false)
+    assertEquals(listOf("用药与复查提醒", "最晚服药防漏响铃闹钟", "精确闹钟"), disabled.missingCoreItems)
+    assertFalse(disabled.isCoreReminderReady)
+  }
+
+  private fun missed(
+    time: String,
+    schedules: List<MedicationScheduleEntity> = listOf(plan),
+    logs: List<MedicationLogEntity> = emptyList(),
+    med: MedicationEntity = medicine,
+  ) = findMissedOverdueTasks(DateUtils.epochForIsoAndTime(today, time), today, listOf(med), schedules, logs)
+
+  @Test fun onlyUnrecordedAndPendingDosesQualifyOnceOverdue() {
+    assertTrue(missed("14:29").isEmpty())
+    assertEquals(listOf(plan), missed("14:30"))
+    assertEquals(listOf(plan), missed("14:31", logs = listOf(log)))
+    for (status in listOf(MedStatus.TAKEN, MedStatus.SKIPPED, MedStatus.DELETED, MedStatus.DELAYED, MedStatus.MISSED)) {
+      assertTrue(missed("15:00", logs = listOf(log.copy(status = status))).isEmpty())
+    }
+    val yesterday = log.copy(scheduledDate = "2026-12-31", status = MedStatus.TAKEN)
+    assertEquals(listOf(plan), missed("15:00", logs = listOf(yesterday)))
+  }
+
+  @Test fun inactiveOrDisabledPlansAndMedicinesNeverGenerateCatchUpNotifications() {
+    val inactive = listOf(plan.copy(enabled = false), plan.copy(isDeleted = true),
+      plan.copy(overdueAlarmEnabled = false), plan.copy(startDate = "2027-01-02"))
+    assertTrue(missed("15:00", inactive).isEmpty())
+    for (med in listOf(medicine.copy(isActive = false), medicine.copy(isDeleted = true), medicine.copy(reminderEnabled = false))) {
+      assertTrue(missed("15:00", med = med).isEmpty())
+    }
+  }
+
+  @Test fun customDeadlineAppliesOnlyToSingleDoseAndNextDayIsExcluded() {
+    val custom = plan.copy(overdueMode = OverdueMode.CUSTOM_TIME, overdueCustomTime = "16:00")
+    val evening = plan.copy(id = 8, timeOfDay = "23:30")
+    assertTrue(missed("15:30", listOf(custom)).isEmpty())
+    assertEquals(listOf(custom), missed("16:01", listOf(custom)))
+    assertEquals(listOf(custom), missed("15:30", listOf(custom, evening)))
+    assertTrue(missed("23:59", listOf(evening)).isEmpty())
+  }
+
+  @Test fun catchUpDeduplicatesByDateAndSchedule() {
+    val key = requireNotNull(missedReminderKey(today, 7, emptySet()))
+    assertEquals("2027-01-01:7", key)
+    val sent = setOf(key)
+    assertNull(missedReminderKey(today, 7, sent))
+    assertEquals("2027-01-01:8", missedReminderKey(today, 8, sent))
+    assertEquals("2027-01-02:7", missedReminderKey("2027-01-02", 7, sent))
+  }
+
+  @Test fun editingCancelsThreeCodesForEachDistinctOldScheduleOnly() {
+    val oldIds = replacedScheduleIds(listOf(plan, plan, plan.copy(id = 8, enabled = false)))
+    assertEquals(setOf(7L, 8L), oldIds)
+    val codes = oldIds.flatMap(ReminderScheduler::scheduleRequestCodes)
+    assertEquals(listOf(10007, 50007, 70007, 10008, 50008, 70008), codes)
+    assertFalse(codes.contains(ReminderScheduler.TEST_OVERDUE_REQUEST_CODE))
+  }
+
+  @Test fun diagnosticsKeepExceptionTypesWithoutMedicalPayloadOrNestedMessages() {
+    val cause = IllegalStateException("饭后 12.75 片")
+    val detail = SecurityException("${medicine.name} ${medicine.specification}", cause).reminderErrorDetail()
+    assertTrue(detail.contains("SecurityException"))
+    assertTrue(detail.contains("IllegalStateException"))
+    for (sensitive in listOf(medicine.name, "256", "mg", "饭后", "12.75", "片")) {
+      assertFalse(detail.contains(sensitive))
+    }
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class V16ReminderAndroidTest {
+  private val app = ApplicationProvider.getApplicationContext<Application>()
+  private val notifications = shadowOf(app.getSystemService(NotificationManager::class.java)!!)
+  private val alarms = shadowOf(app.getSystemService(AlarmManager::class.java)!!)
+  private val plan = MedicationScheduleEntity(id = 7, medicationId = 3, timeOfDay = "13:00")
+
+  @Test fun bothMedicationAlarmsCarryDeadlinesAndDowngradeTogether() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(app, MedTraceDatabase::class.java).build()
+    try {
+      db.medicationDao().insert(MedicationEntity(id = 3, name = "示例", shortName = "示例", specification = "", remainingCount = 5.0))
+      db.scheduleDao().insert(plan)
+      ShadowAlarmManager.setCanScheduleExactAlarms(true)
+      val exact = ReminderScheduler.scheduleAllActiveRemindersDetailed(app, db)
+      assertEquals(2, exact.exactCount)
+      assertEquals(0, exact.inexactCount)
+      assertEquals(2, alarms.scheduledAlarms.count { it.alarmClockInfo != null })
+      for (alarm in alarms.scheduledAlarms) {
+        val intent = shadowOf(alarm.operation).savedIntent
+        assertEquals(alarm.triggerAtMs, intent.getLongExtra(ReminderScheduler.EXTRA_EXPECTED_TRIGGER_AT, 0))
+      }
+      ShadowAlarmManager.setCanScheduleExactAlarms(false)
+      val degraded = ReminderScheduler.scheduleAllActiveRemindersDetailed(app, db)
+      assertEquals(2, degraded.inexactCount)
+      assertEquals(0, degraded.exactCount)
+      assertTrue(alarms.scheduledAlarms.all { it.alarmClockInfo == null && it.isAllowWhileIdle })
+      ReminderScheduler.scheduleSnoozeAlarm(app, plan.id, "示例", "", "", 1.0, "", plan.timeOfDay, DateUtils.todayIso())
+      assertEquals(3, alarms.scheduledAlarms.size)
+      ReminderScheduler.cancelScheduleAlarms(app, plan.id)
+      assertTrue(alarms.scheduledAlarms.isEmpty())
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test fun blockedNotificationsDoNotConsumeDailyRetry() {
+    ReminderScheduler.createNotificationChannel(app)
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(false)
+    val today = "2027-01-01"
+    ReminderScheduler.notifyMissedOnce(app, today, listOf(plan))
+    assertTrue(notifications.allNotifications.isEmpty())
+    notifications.setNotificationsEnabled(true)
+    ReminderScheduler.notifyMissedOnce(app, today, listOf(plan))
+    val posted = notifications.allNotifications.single()
+    assertEquals(ReminderScheduler.CHANNEL_ID, posted.channelId)
+    assertEquals(Notification.VISIBILITY_PUBLIC, posted.visibility)
+    assertTrue(posted.flags and Notification.FLAG_ONGOING_EVENT != 0)
+    assertNull(posted.fullScreenIntent)
+    app.getSystemService(NotificationManager::class.java)!!.cancelAll()
+    ReminderScheduler.notifyMissedOnce(app, today, listOf(plan))
+    assertTrue(notifications.allNotifications.isEmpty())
+    ReminderScheduler.notifyMissedOnce(app, "2027-01-02", listOf(plan))
+    assertEquals(1, notifications.allNotifications.size)
+  }
+
+  @Test fun selfTestsCheckTheirOwnChannelAndReportTheMissingSetting() {
+    ReminderScheduler.createNotificationChannel(app)
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    val manager = app.getSystemService(NotificationManager::class.java)!!
+    manager.deleteNotificationChannel(ReminderScheduler.CHANNEL_ID_OVERDUE_ALARM)
+    assertTrue(ReminderScheduler.sendTestNotificationNow(app).success)
+    val blockedAlarm = ReminderScheduler.scheduleTestOverdueAlarm(app)
+    assertFalse(blockedAlarm.success)
+    assertTrue(blockedAlarm.message.contains("最晚服药防漏响铃闹钟"))
+    assertTrue(alarms.scheduledAlarms.isEmpty())
+    manager.deleteNotificationChannel(ReminderScheduler.CHANNEL_ID)
+    val blockedNotification = ReminderScheduler.sendTestNotificationNow(app)
+    assertFalse(blockedNotification.success)
+    assertTrue(blockedNotification.message.contains("用药与复查提醒"))
+  }
+
+  @Test fun separateTestAlarmFallsBackToRegularChannelWhenServiceIsBlocked() {
+    ReminderScheduler.createNotificationChannel(app)
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    ShadowAlarmManager.setCanScheduleExactAlarms(true)
+    assertTrue(ReminderScheduler.scheduleTestOverdueAlarm(app).success)
+    val alarm = alarms.scheduledAlarms.single()
+    val pending = shadowOf(alarm.operation)
+    assertEquals(90_001, pending.requestCode)
+    assertTrue(alarm.alarmClockInfo != null)
+    val blocked = object : ContextWrapper(app) {
+      override fun getApplicationContext(): Context = this
+      override fun startForegroundService(service: Intent): ComponentName {
+        assertTrue(service.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false))
+        throw SecurityException("service blocked")
+      }
+    }
+    AlarmReceiver().onReceive(blocked, pending.savedIntent)
+    assertEquals(ReminderScheduler.CHANNEL_ID, notifications.allNotifications.single().channelId)
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class V16ReminderUiTest {
+  @get:Rule val compose = createComposeRule()
+
+  @Test fun savedPlanDialogOffersBothSettingsAndCanBeDismissed() {
+    val visible = mutableStateOf(true)
+    compose.setContent {
+      if (visible.value) SavedPlanReminderDialog(ReminderHealthStatus()) { visible.value = false }
+    }
+    compose.onNodeWithText("计划已保存，提醒还需要设置").assertExists()
+    compose.onNodeWithText("打开通知设置").assertExists()
+    compose.onNodeWithText("开启精确闹钟").assertExists()
+    compose.onNodeWithText("稍后处理").performClick()
+    compose.onNodeWithText("计划已保存，提醒还需要设置").assertDoesNotExist()
+  }
+
+  @Test fun bannerOnlyAppearsForTodayAndOpensTheDose() {
+    val date = "2027-01-01"
+    val log = MedicationLogEntity(
+      scheduleId = 7, medicationId = 3, medicationNameSnapshot = "示例药品", shortNameSnapshot = "示例",
+      specSnapshot = "", doseNoteSnapshot = "", scheduledDate = date, scheduledTimeOfDay = "13:00",
+      scheduledAt = DateUtils.epochForIsoAndTime(date, "13:00"),
+    )
+    val dose = TodayItem.MedItem(log, 12.0, 3.0, "片")
+    val state = mutableStateOf(TodayUiState(todayIso = date, selectedDateIso = date, missedOverdueItems = listOf(dose)))
+    compose.setContent {
+      TodayScreen(
+        uiState = state.value, config = AppConfig(), onEditMedication = {}, onDeleteSingleDayMedicationDose = { _, _ -> },
+        onUpdateCheckup = {}, onDeleteCheckup = {}, onSelectDate = {}, onGoToToday = {}, onOpenInventory = {},
+        onOpenQuickRecord = {}, onToggleMed = { _, _ -> }, onSaveMedStatus = { _, _, _, _, _ -> },
+        onToggleCheckup = {}, onConfirmGroupAll = { _, _ -> },
+      )
+    }
+    compose.onNodeWithText("已超时未服").assertExists()
+    compose.onNodeWithText("原定 13:00 · 示例药品").assertExists()
+    compose.runOnIdle { state.value = state.value.copy(selectedDateIso = "2026-12-31") }
+    compose.onNodeWithText("已超时未服").assertDoesNotExist()
+    compose.runOnIdle { state.value = state.value.copy(selectedDateIso = date, missedOverdueItems = emptyList()) }
+    compose.onNodeWithText("已超时未服").assertDoesNotExist()
+    compose.runOnIdle { state.value = state.value.copy(missedOverdueItems = listOf(dose)) }
+    compose.onNodeWithText("去处理").performClick()
+    compose.onNodeWithText("编辑记录").assertExists()
+  }
+}

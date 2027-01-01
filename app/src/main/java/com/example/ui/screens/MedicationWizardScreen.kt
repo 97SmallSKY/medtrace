@@ -12,9 +12,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.*
+import com.example.reminder.ReminderHealthStatus
+import com.example.reminder.ReminderScheduler
 import com.example.ui.components.*
 import com.example.ui.theme.*
 
@@ -207,4 +210,33 @@ fun MedicationWizardScreen(
     }
   }
   if (pickingTime) WheelTimePickerDialog("服药时间", time, { pickingTime = false }, { time = it; pickingTime = false })
+}
+
+@Composable
+fun SavedPlanReminderDialog(health: ReminderHealthStatus, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("计划已保存，提醒还需要设置") },
+    text = {
+      Text("请开启「${health.missingCoreItems.joinToString("」、「")}」，否则提醒可能延迟或看不到。")
+    },
+    confirmButton = {
+      Column {
+        if (!health.isNotificationReady) {
+          TextButton(onClick = {
+            onDismiss()
+            ReminderScheduler.openNotificationSettings(context)
+          }) { Text("打开通知设置") }
+        }
+        if (!health.canScheduleExactAlarms) {
+          TextButton(onClick = {
+            onDismiss()
+            ReminderScheduler.openExactAlarmSettings(context)
+          }) { Text("开启精确闹钟") }
+        }
+      }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("稍后处理") } },
+  )
 }

@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.example.MedTraceApp
+import com.example.data.logging.DiagnosticLogger
+import com.example.data.logging.LogTag
 import com.example.data.local.DateUtils
 import com.example.ui.theme.MedAmber
 import com.example.ui.theme.MedGreen
@@ -82,6 +84,7 @@ class MedicationAlarmActivity : ComponentActivity() {
   private var timeOfDay: String = "08:00"
   private var overdueTime: String = ""
   private var scheduledDate: String = DateUtils.todayIso()
+  private var isTestAlarm = false
   private var isSnooze: Boolean = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,7 +92,13 @@ class MedicationAlarmActivity : ComponentActivity() {
     configureLockScreenWindow()
     enableEdgeToEdge()
     extractExtras(intent)
+    DiagnosticLogger.info(LogTag.NOTIFY, "alarmActivity created scheduleId=$scheduleId isTestAlarm=$isTestAlarm")
     renderAlarmUi()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    DiagnosticLogger.info(LogTag.NOTIFY, "alarmActivity visible scheduleId=$scheduleId isTestAlarm=$isTestAlarm")
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -126,6 +135,7 @@ class MedicationAlarmActivity : ComponentActivity() {
     timeOfDay = intent?.getStringExtra(ReminderScheduler.EXTRA_TIME_OF_DAY).orEmpty().ifBlank { "08:00" }
     overdueTime = intent?.getStringExtra(ReminderScheduler.EXTRA_OVERDUE_TIME).orEmpty()
     scheduledDate = intent?.getStringExtra(ReminderScheduler.EXTRA_SCHEDULED_DATE).orEmpty().ifBlank { DateUtils.todayIso() }
+    isTestAlarm = intent?.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false) == true
     isSnooze = intent?.getBooleanExtra(ReminderScheduler.EXTRA_IS_SNOOZE, false) ?: false
   }
 
@@ -136,6 +146,22 @@ class MedicationAlarmActivity : ComponentActivity() {
 
         // 拦截系统返回手势，避免误触退出但闹钟仍在后台持续响铃
         BackHandler(enabled = true) {}
+
+        if (isTestAlarm) {
+          Column(
+            Modifier.fillMaxSize().background(Color(0xFF1A0D10)).systemBarsPadding().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+          ) {
+            Text("测试超时响铃正常", color = Color.White, style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(32.dp))
+            Button(onClick = {
+              MedicationAlarmService.stopAlarm(this@MedicationAlarmActivity)
+              finish()
+            }) { Text("关闭测试响铃") }
+          }
+          return@MedTraceTheme
+        }
 
         MedicationAlarmScreen(
           medName = medName,

@@ -146,6 +146,27 @@ fun TodayScreen(
         )
       }
 
+      if (uiState.isViewingToday && uiState.missedOverdueItems.isNotEmpty()) {
+        item(key = "missed_overdue") {
+          Surface(
+            modifier = Modifier.fillMaxWidth().testTag("today_missed_overdue"),
+            shape = RoundedCornerShape(16.dp),
+            color = MedRedSoft,
+            border = BorderStroke(1.dp, MedRed.copy(alpha = 0.35f)),
+          ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+              Text("已超时未服", color = MedRed, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+              uiState.missedOverdueItems.forEach { item ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                  Text("原定 ${item.timeOfDay} · ${item.log.medicationNameSnapshot}", Modifier.weight(1f))
+                  TextButton(onClick = { statusDialogMed = item }) { Text("去处理", color = MedRed) }
+                }
+              }
+            }
+          }
+        }
+      }
+
       item(key = "week_strip", contentType = "week_strip") {
         TodayCalendarCard(
           weekStrip = uiState.weekStrip,

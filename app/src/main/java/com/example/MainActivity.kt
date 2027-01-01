@@ -73,6 +73,7 @@ import com.example.ui.SettingsViewModel
 import com.example.ui.screens.AddCheckupDialog
 import com.example.ui.screens.AddManualVisitDialog
 import com.example.ui.screens.MedicationWizardScreen
+import com.example.ui.screens.SavedPlanReminderDialog
 import com.example.data.local.MedicationEntity
 import com.example.ui.screens.AdherenceReportScreen
 import com.example.ui.screens.AiConsultationScreen
@@ -164,6 +165,10 @@ private fun MedTraceRootApp(
   // 应用启动或切回前台时，如已开启「自动同步日志」且存在待传日志并联网，静默增量上报一次（不轮询）
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        settingsViewModel.refreshReminderPermissions()
+        viewModel.refreshMissedOverdueTasks()
+      }
       if (event == Lifecycle.Event.ON_START) {
         settingsViewModel.triggerForegroundLogSync()
         settingsViewModel.triggerForegroundCloudSync()
@@ -193,6 +198,9 @@ private fun MedTraceRootApp(
       settingsViewModel.clearFeedback()
     }
   }
+
+  val reminderPrompt by viewModel.reminderPrompt.collectAsStateWithLifecycle()
+  reminderPrompt?.let { SavedPlanReminderDialog(it, viewModel::dismissReminderPrompt) }
 
   when (subScreen) {
     SubScreen.MEDICATION_WIZARD -> MedicationWizardScreen(

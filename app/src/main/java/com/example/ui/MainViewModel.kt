@@ -32,27 +32,29 @@ import com.example.data.local.VitalRecordEntity
 import com.example.data.local.VitalType
 import com.example.data.remote.AudioTranscriptionClient
 import com.example.reminder.AlarmReceiver
+import com.example.reminder.ReminderHealthStatus
 import com.example.reminder.ReminderScheduler
+import com.example.reminder.findMissedOverdueTasks
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 // 删除后，ReminderScheduler 的活动计划查询不再包含旧任务，须按原请求编号取消已登记的闹钟。
 internal fun cancelRemovedTaskAlarm(context: Context, id: Long, isCheckup: Boolean) {
-  val base = if (isCheckup) 30_000 else 10_000
+  if (!isCheckup) return ReminderScheduler.cancelScheduleAlarms(context, id)
   val alarm = PendingIntent.getBroadcast(
-    context, base + (id.toInt() and 0x3FFF), Intent(context, AlarmReceiver::class.java),
+    context, 30_000 + (id.toInt() and 0x3FFF), Intent(context, AlarmReceiver::class.java),
     PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
   )
   if (alarm != null) {
     context.getSystemService(AlarmManager::class.java)?.cancel(alarm)
     alarm.cancel()
   }
-  if (!isCheckup) ReminderScheduler.cancelOverdueAndSnoozeAlarm(context, id)
 }
 
 // 日历和任务列表都先按完整日志排除已覆盖的计划，再计算当天的虚拟剂量。
@@ -143,6 +145,7 @@ data class TodayUiState(
   val weekStrip: List<DayStripItem> = emptyList(),
   val dayStatusByIso: Map<String, CalendarDayStatus> = emptyMap(),
   val groups: List<TodayTimeGroup> = emptyList(),
+  val missedOverdueItems: List<TodayItem.MedItem> = emptyList(),
   val medications: List<MedicationEntity> = emptyList(),
   val allMedications: List<MedicationEntity> = emptyList(),
   val schedules: List<MedicationScheduleEntity> = emptyList(),
@@ -172,7 +175,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val repository = app.container.repository
   private val database = app.container.database
 
-  private val todayIso = DateUtils.todayIso()
+  private val _resumeTime = MutableStateFlow(System.currentTimeMillis())
+  private val todayIso get() = DateUtils.formatIsoDate(_resumeTime.value)
+  private val _reminderPrompt = MutableStateFlow<ReminderHealthStatus?>(null)
+  val reminderPrompt = _reminderPrompt.asStateFlow()
   private val _selectedDateIso = MutableStateFlow(todayIso)
   private val _selectedMedId = MutableStateFlow<Long?>(null)
   private val _snackbarMessage = MutableStateFlow<String?>(null)
@@ -213,7 +219,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
   val uiState: StateFlow<TodayUiState> =
-    combine(coreFlow, archiveFlow, vitalsAndDictFlow, repository.stoppedMedications) { core, archive, vd, stopped ->
+    combine(coreFlow, archiveFlow, vitalsAndDictFlow, repository.stoppedMedications, _resumeTime) {
+      core, archive, vd, stopped, now ->
+      val todayIso = DateUtils.formatIsoDate(now)
       val activeMeds =
         core.allMeds
           .filter { !it.isDeleted }
@@ -311,6 +319,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           }
       }
 
+      val missedIds = if (core.selectedDate == todayIso) {
+        findMissedOverdueTasks(now, todayIso, activeMeds, activeSchedules, dateLogs).map { it.id }.toSet()
+      } else emptySet()
+
       val dateCheckups =
         archive.checkups
           .filter { it.scheduledDate == core.selectedDate }
@@ -334,6 +346,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         weekStrip = weekStrip,
         dayStatusByIso = dayStatusByIso,
         groups = groups,
+        missedOverdueItems = medItems.filter { it.log.scheduleId in missedIds }.sortedBy { it.timeOfDay },
         medications = activeMeds,
         allMedications = core.allMeds,
         schedules = core.schedules,
@@ -357,6 +370,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = TodayUiState(),
       )
+
+  fun refreshMissedOverdueTasks() {
+    val followToday = _selectedDateIso.value == todayIso
+    val now = System.currentTimeMillis()
+    _resumeTime.value = now
+    val date = todayIso
+    if (followToday) _selectedDateIso.value = date
+    viewModelScope.launch {
+      val missed = findMissedOverdueTasks(
+        now, date, repository.activeMedications.first(), repository.activeSchedules.first(),
+        repository.observeLogsBetween(date, date).first(),
+      )
+      ReminderScheduler.notifyMissedOnce(app, date, missed)
+    }
+  }
+
+  fun dismissReminderPrompt() {
+    _reminderPrompt.value = null
+  }
+
+  private suspend fun syncSavedPlan(reminderEnabled: Boolean) {
+    if (reminderEnabled) {
+      val health = ReminderScheduler.getReminderHealth(app)
+      _reminderPrompt.value = health.takeUnless { it.isCoreReminderReady }
+    }
+    ReminderScheduler.scheduleAllActiveReminders(app, database)
+  }
 
   fun clearSnackbar() {
     _snackbarMessage.value = null
@@ -552,7 +592,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           formType = formType,
           plan = plan,
         )
-      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      syncSavedPlan(reminderEnabled = true)
       _selectedMedId.value = id
       _snackbarMessage.value = "已添加药品「$name」及服药计划（${plan.timesOfDay.size} 个时间点）"
     }
@@ -588,8 +628,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun updateMedicationWithPlan(medication: MedicationEntity, plan: MedicationSchedulePlan) {
     viewModelScope.launch {
-      repository.updateMedicationWithPlan(medication, plan)
-      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      val oldScheduleIds = repository.updateMedicationWithPlan(medication, plan)
+      oldScheduleIds.forEach { oldScheduleId -> ReminderScheduler.cancelScheduleAlarms(app, oldScheduleId) }
+      syncSavedPlan(medication.reminderEnabled && medication.isActive && !medication.isDeleted)
       _snackbarMessage.value = "已更新「${medication.shortName}」及服药计划"
     }
   }

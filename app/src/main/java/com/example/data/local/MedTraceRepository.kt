@@ -5,6 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
+internal fun replacedScheduleIds(schedules: List<MedicationScheduleEntity>): Set<Long> =
+  schedules.mapTo(mutableSetOf()) { it.id }
+
 class MedTraceRepository(private val db: MedTraceDatabase) {
   val activeMedications: Flow<List<MedicationEntity>> =
     db.medicationDao().observeActiveMedications()
@@ -508,11 +511,12 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
   suspend fun updateMedicationWithPlan(
     medication: MedicationEntity,
     plan: MedicationSchedulePlan,
-  ) =
+  ): Set<Long> =
     withContext(Dispatchers.IO) {
       db.withTransaction {
         val todayIso = DateUtils.todayIso()
         val safeNote = plan.mealNote.trim().ifBlank { "口服" }
+        val oldIds = replacedScheduleIds(db.scheduleDao().getSchedulesByMedication(medication.id))
         // 1. Soft-delete existing schedules (never cascades to medication_logs)
         db.scheduleDao().softDeleteByMedication(medication.id)
         // 2. Remove only uncompleted PENDING logs for today so completed history is untouched
@@ -545,6 +549,7 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
           }
           if (linked == 0) insertPendingDoseForDate(medication, schedule.copy(id = scheduleId), todayIso)
         }
+        oldIds
       }
     }
 

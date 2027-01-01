@@ -1,14 +1,10 @@
 package com.example.ui.screens
 
-import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,7 +51,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,9 +65,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.data.config.UrlValidator
 import com.example.reminder.ReminderScheduler
@@ -105,7 +97,6 @@ fun ProfileSettingsScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  val lifecycleOwner = LocalLifecycleOwner.current
 
   var showJsonConfigDialog by remember { mutableStateOf(false) }
   var showAiDialog by remember { mutableStateOf(false) }
@@ -116,27 +107,6 @@ fun ProfileSettingsScreen(
   var showLogViewerDialog by remember { mutableStateOf(false) }
   var showGithubRepoDialog by remember { mutableStateOf(false) }
   var showUpdateDialog by remember { mutableStateOf(false) }
-
-  // 回到页面时自动刷新通知 / 精确闹钟 / 安装未知应用权限状态
-  DisposableEffect(lifecycleOwner) {
-    val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        settingsViewModel.refreshPermissions()
-      }
-    }
-    lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-  }
-
-  val notifLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      settingsViewModel.refreshPermissions()
-      if (granted) {
-        settingsViewModel.syncReminders(silent = false)
-      } else {
-        onShowMessage("未授予通知权限，可点击状态标签前往系统设置开启")
-      }
-    }
 
   val config = settingsState.config
   val logSnapshot = settingsState.logSnapshot
@@ -632,9 +602,32 @@ fun ProfileSettingsScreen(
         icon = Icons.Rounded.NotificationsNone,
         title = "提醒权限",
       ) {
+        val health = settingsState.reminderHealth
+        SettingsStatusRow(
+          label = "通知总开关",
+          isPositive = health.notificationPermissionGranted && health.notificationsEnabled,
+          positiveText = "已开启",
+          negativeText = "去开启",
+          onClick = { ReminderScheduler.openNotificationSettings(context) },
+          testTag = "settings_notif_perm_row",
+        )
+        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+        SettingsStatusRow(
+          label = "提醒通知渠道",
+          isPositive = health.regularChannelEnabled && health.overdueChannelEnabled,
+          positiveText = "均已开启",
+          negativeText = "去开启",
+          onClick = { ReminderScheduler.openNotificationSettings(context) },
+          testTag = "settings_channels_row",
+        )
+        Text(
+          "常规提醒${if (health.regularChannelEnabled) "已开" else "已关"} · 超时响铃${if (health.overdueChannelEnabled) "已开" else "已关"}",
+          style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
+        )
+        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
         SettingsStatusRow(
           label = "精确闹钟",
-          isPositive = settingsState.canScheduleExactAlarms,
+          isPositive = health.canScheduleExactAlarms,
           positiveText = "已开启",
           negativeText = "去开启",
           onClick = { ReminderScheduler.openExactAlarmSettings(context) },
@@ -642,35 +635,51 @@ fun ProfileSettingsScreen(
         )
         HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
         SettingsStatusRow(
-          label = "通知权限",
-          isPositive = settingsState.hasNotificationPermission,
-          positiveText = "已开启",
-          negativeText = "去开启",
-          onClick = {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !settingsState.hasNotificationPermission) {
-              notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-              ReminderScheduler.openNotificationSettings(context)
-            }
-          },
-          testTag = "settings_notif_perm_row",
-        )
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        SettingsStatusRow(
-          label = "全屏响铃闹钟（锁屏提醒）",
-          isPositive = settingsState.canUseFullScreenIntent,
+          label = "锁屏全屏响铃",
+          isPositive = health.canUseFullScreenIntent,
           positiveText = "已开启",
           negativeText = "去开启",
           onClick = { ReminderScheduler.openFullScreenIntentSettings(context) },
           testTag = "settings_fullscreen_alarm_row",
         )
         HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+        SettingsStatusRow(
+          label = "后台电池优化",
+          isPositive = health.ignoringBatteryOptimizations,
+          positiveText = "已豁免",
+          negativeText = "去设置",
+          onClick = { ReminderScheduler.openBatteryOptimizationSettings(context) },
+          testTag = "settings_battery_row",
+        )
+        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+        val sync = settingsState.reminderSync
         SettingsValueRow(
-          label = "本地定时任务",
-          value = "已同步 ${settingsState.activeScheduledAlarmCount} 项",
-          onClick = { settingsViewModel.syncReminders(silent = false) },
+          label = "本地定时提醒",
+          value = "重新同步",
+          onClick = settingsViewModel::syncLocalReminders,
           testTag = "settings_sync_alarms_row",
         )
+        Text(
+          sync?.message ?: "正在检查提醒安排",
+          style = MaterialTheme.typography.bodyMedium,
+          color = if (!health.canScheduleExactAlarms || (sync?.inexactCount ?: 0) > 0) MedAmberDark else MedTextSecondary,
+        )
+        Text(
+          "OPPO / ColorOS 手机请在应用信息里开启「应用自启动」，再到耗电管理选择「完全允许后台行为」。",
+          style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
+        )
+        OutlinedButton(onClick = { ReminderScheduler.openAppDetailsSettings(context) }, modifier = Modifier.fillMaxWidth()) {
+          Text("打开应用信息")
+        }
+        OutlinedButton(onClick = settingsViewModel::runTestNotification, modifier = Modifier.fillMaxWidth()) {
+          Text("立即测试通知")
+        }
+        OutlinedButton(onClick = settingsViewModel::scheduleTestOverdueAlarm, modifier = Modifier.fillMaxWidth()) {
+          Text("15 秒后测试响铃")
+        }
+        if (settingsState.reminderFeedback.isNotEmpty()) {
+          Text(settingsState.reminderFeedback, color = MedTextPrimary, style = MaterialTheme.typography.bodyMedium)
+        }
       }
     }
 

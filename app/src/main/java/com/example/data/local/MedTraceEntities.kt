@@ -61,6 +61,7 @@ data class MedicationEntity(
   val isActive: Boolean = true,
   val isDeleted: Boolean = false,
   val updatedAt: Long = System.currentTimeMillis(),
+  @ColumnInfo(defaultValue = "0") val restockReminderEnabled: Boolean = false,
 )
 
 @Entity(
@@ -99,6 +100,8 @@ data class MedicationScheduleEntity(
   val overdueMode: String = OverdueMode.GRACE_MINUTES,
   val overdueGraceMinutes: Int = 60,
   val overdueCustomTime: String = "",
+  @ColumnInfo(defaultValue = "''") val groupId: String = "",
+  @ColumnInfo(defaultValue = "''") val groupName: String = "",
 )
 
 /**
@@ -140,6 +143,9 @@ data class MedicationLogEntity(
   val actualTakenAt: Long? = null,
   val note: String = "",
 )
+
+val MedicationLogEntity.isPendingDose: Boolean
+  get() = status == MedStatus.PENDING || (status == MedStatus.DELAYED && actualTakenAt == null)
 
 @Entity(tableName = "medical_visits")
 data class MedicalVisitEntity(

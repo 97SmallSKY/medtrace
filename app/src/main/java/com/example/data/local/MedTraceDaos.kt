@@ -30,6 +30,9 @@ interface MedicationDao {
   @Update
   suspend fun update(medication: MedicationEntity)
 
+  @Query("UPDATE medications SET restockReminderEnabled = :enabled, updatedAt = :now WHERE id = :id")
+  suspend fun setRestockReminder(id: Long, enabled: Boolean, now: Long = System.currentTimeMillis())
+
   @Query("UPDATE medications SET remainingCount = MAX(0.0, ROUND((remainingCount + :delta) * 100.0) / 100.0), updatedAt = :now WHERE id = :id")
   suspend fun adjustStock(id: Long, delta: Double, now: Long = System.currentTimeMillis())
 
@@ -87,7 +90,10 @@ interface MedicationLogDao {
   @Query("DELETE FROM medication_logs WHERE id = :id AND scheduleId IS NULL")
   suspend fun deleteById(id: Long)
 
-  @Query("SELECT * FROM medication_logs WHERE scheduledDate >= :today AND scheduleId IS NOT NULL AND status IN ('TAKEN', 'SKIPPED', 'DELAYED', 'DELETED')")
+  @Query("DELETE FROM medication_logs WHERE id = :id")
+  suspend fun deleteInsertedCheckIn(id: Long)
+
+  @Query("SELECT * FROM medication_logs WHERE scheduledDate >= :today AND scheduleId IS NOT NULL AND (status IN ('TAKEN', 'SKIPPED', 'DELETED') OR (status = 'DELAYED' AND actualTakenAt IS NOT NULL))")
   suspend fun getHandledDosesFrom(today: String): List<MedicationLogEntity>
 
   @Query("SELECT * FROM medication_logs WHERE scheduledDate BETWEEN :startDate AND :endDate ORDER BY scheduledDate ASC, scheduledTimeOfDay ASC")

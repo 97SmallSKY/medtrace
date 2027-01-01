@@ -29,6 +29,7 @@ import com.example.data.config.AppConfig
 import com.example.data.local.DateUtils
 import com.example.data.local.MedStatus
 import com.example.data.local.MedTraceDatabase
+import com.example.data.local.MedTraceRepository
 import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationLogEntity
 import com.example.data.local.MedicationScheduleEntity
@@ -117,7 +118,9 @@ class V16ReminderReliabilityTest {
     assertTrue(missed("14:29").isEmpty())
     assertEquals(listOf(plan), missed("14:30"))
     assertEquals(listOf(plan), missed("14:31", logs = listOf(log)))
-    for (status in listOf(MedStatus.TAKEN, MedStatus.SKIPPED, MedStatus.DELETED, MedStatus.DELAYED, MedStatus.MISSED)) {
+    assertEquals(listOf(plan), missed("15:00", logs = listOf(log.copy(status = MedStatus.DELAYED))))
+    assertTrue(missed("15:00", logs = listOf(log.copy(status = MedStatus.DELAYED, actualTakenAt = 1L))).isEmpty())
+    for (status in listOf(MedStatus.TAKEN, MedStatus.SKIPPED, MedStatus.DELETED, MedStatus.MISSED)) {
       assertTrue(missed("15:00", logs = listOf(log.copy(status = status))).isEmpty())
     }
     val yesterday = log.copy(scheduledDate = "2026-12-31", status = MedStatus.TAKEN)
@@ -317,8 +320,17 @@ class V16ReminderAndroidTest {
       assertFalse(entries.any { "${it.message} ${it.error}".contains("示例药品") || "${it.message} ${it.error}".contains("256 mg") })
 
       app.getSystemService(NotificationManager::class.java)!!.cancelAll()
+      MedTraceRepository(db).markAlarmDoseSnoozed(plan.id, today, 1.5)
+      deliver(ReminderScheduler.TYPE_MEDICATION_SNOOZE)
+      assertEquals(1, notifications.allNotifications.size)
+      app.getSystemService(NotificationManager::class.java)!!.cancelAll()
+      val snoozed = db.logDao().findByScheduleAndDate(plan.id, today)!!
+      db.logDao().updateLogDetail(snoozed.id, MedStatus.DELAYED, null, "旧版推迟")
+      deliver(ReminderScheduler.TYPE_MEDICATION_SNOOZE)
+      assertEquals(1, notifications.allNotifications.size)
+      app.getSystemService(NotificationManager::class.java)!!.cancelAll()
       db.logDao().insert(MedicationLogEntity(
-        scheduleId = plan.id, medicationId = 3, medicationNameSnapshot = "示例药品", shortNameSnapshot = "示例",
+        id = snoozed.id, scheduleId = plan.id, medicationId = 3, medicationNameSnapshot = "示例药品", shortNameSnapshot = "示例",
         specSnapshot = "256 mg", doseNoteSnapshot = "", scheduledDate = today, scheduledTimeOfDay = plan.timeOfDay,
         scheduledAt = scheduledAt, status = MedStatus.DELAYED, actualTakenAt = System.currentTimeMillis(),
       ))
@@ -699,7 +711,7 @@ class V16ReminderUiTest {
         uiState = state.value, config = AppConfig(), onEditMedication = {}, onDeleteSingleDayMedicationDose = { _, _ -> },
         onUpdateCheckup = {}, onDeleteCheckup = {}, onSelectDate = {}, onGoToToday = {}, onOpenInventory = {},
         onOpenQuickRecord = {}, onToggleMed = { _, _ -> }, onSaveMedStatus = { _, _, _, _, _ -> },
-        onToggleCheckup = {}, onConfirmGroupAll = { _, _ -> },
+        onToggleCheckup = {},
       )
     }
     compose.onNodeWithText("已超时未服").assertExists()

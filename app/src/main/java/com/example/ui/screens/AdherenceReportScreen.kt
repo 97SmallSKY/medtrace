@@ -196,7 +196,7 @@ fun AdherenceReportScreen(
                   color = MedTextPrimary,
                 )
                 Text(
-                  text = "按时服药率",
+                  text = "服药完成率",
                   style = MaterialTheme.typography.bodyMedium,
                   color = MedTextPrimary,
                   modifier = Modifier.padding(bottom = 5.dp),
@@ -210,12 +210,20 @@ fun AdherenceReportScreen(
               )
             }
 
+            Text(
+              text = if (summary.hasRecords) "按时 ${summary.takenCount} 次 · 推迟已服 ${summary.delayedCount} 次"
+                else "当前范围暂无已结算记录",
+              style = MaterialTheme.typography.bodySmall,
+              color = MedTextSecondary,
+            )
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-              KpiStatCol("按时服药", summary.takenCount, MedGreen, Modifier.weight(1f))
+              KpiStatCol("按时", summary.takenCount, MedGreen, Modifier.weight(1f))
               Box(modifier = Modifier.width(1.dp).height(34.dp).background(MedDivider))
-              KpiStatCol("推迟", summary.delayedCount, MedAmber, Modifier.weight(1f))
+              KpiStatCol("推迟已服", summary.delayedCount, MedAmber, Modifier.weight(1f))
               Box(modifier = Modifier.width(1.dp).height(34.dp).background(MedDivider))
               KpiStatCol("跳过", summary.skippedCount, MedTextSecondary, Modifier.weight(1f))
+              Box(modifier = Modifier.width(1.dp).height(34.dp).background(MedDivider))
+              KpiStatCol("漏服", summary.missedCount, MedRed, Modifier.weight(1f))
             }
           }
         }
@@ -391,7 +399,7 @@ private fun DotMatrixCard(summary: AdherenceSummary) {
         verticalAlignment = Alignment.CenterVertically,
       ) {
         LegendDot("已服", MedGreen, hollow = false)
-        LegendDot("推迟", MedAmber, hollow = false)
+        LegendDot("推迟已服", MedAmber, hollow = false)
         LegendDot("跳过", MedEmptySlot, hollow = false)
         LegendDot("漏服", MedRed, hollow = true)
       }

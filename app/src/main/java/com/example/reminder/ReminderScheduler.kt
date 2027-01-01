@@ -26,6 +26,7 @@ import com.example.data.local.CheckupEnums
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.MedStatus
+import com.example.data.local.isPendingDose
 import com.example.data.local.MedTraceDatabase
 import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationLogEntity
@@ -100,7 +101,7 @@ internal fun findMissedOverdueTasks(
   val enabledMeds = medications.filter { it.isActive && !it.isDeleted && it.reminderEnabled }.map { it.id }.toSet()
   val active = schedules.filter { it.enabled && !it.isDeleted && it.medicationId in enabledMeds }
   val counts = active.groupingBy { it.medicationId }.eachCount()
-  val handled = logs.filter { it.scheduledDate == todayIso && it.status != MedStatus.PENDING }
+  val handled = logs.filter { it.scheduledDate == todayIso && !it.isPendingDose }
     .mapNotNull { it.scheduleId }.toSet()
   return active.filter { schedule ->
     if (schedule.id in handled || !schedule.overdueAlarmEnabled ||
@@ -470,9 +471,9 @@ object ReminderScheduler {
     timeOfDay: String,
     scheduledDate: String,
     delayMinutes: Int = 15,
+    triggerAt: Long = System.currentTimeMillis() + delayMinutes.coerceAtLeast(1) * 60_000L,
   ) {
     val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-    val triggerAt = System.currentTimeMillis() + delayMinutes.coerceAtLeast(1) * 60_000L
     scheduleSingleAlarm(
       context = context,
       alarmManager = alarmManager,
@@ -558,6 +559,15 @@ object ReminderScheduler {
     }
     manager.cancel(legacy)
     legacy.cancel()
+  }
+
+  fun postLowStockNotification(context: Context, medication: MedicationEntity) {
+    val remaining = QuantityFormatter.formatWithUnit(medication.remainingCount, medication.unit)
+    val threshold = QuantityFormatter.formatWithUnit(medication.lowStockThreshold, medication.unit)
+    postNotification(
+      context, "LOW_STOCK", 80_000L + (medication.id and 0x3FFFL),
+      "低库存提醒：${medication.name}", "当前余量 $remaining（预警阈值 $threshold），请及时补货",
+    )
   }
 
   @SuppressLint("MissingPermission")

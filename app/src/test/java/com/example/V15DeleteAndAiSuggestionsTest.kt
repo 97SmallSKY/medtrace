@@ -100,7 +100,7 @@ class V15DeleteAndAiSuggestionsTest {
       plan = MedicationSchedulePlan(timesOfDay = listOf("08:00", "12:00", "18:00"), fixedDoseAmount = 1.5))
     val doses = db.logDao().observeLogsByDate(today).first()
     suspend fun stock() = requireNotNull(db.medicationDao().getMedicationById(id)).remainingCount
-    repo.confirmAllForDate(doses.take(2).map { it to false }, emptyList())
+    repo.confirmAllForDate(doses.take(2).map { it to false })
     assertEquals(7.0, stock(), 0.0)
     deleteDose(doses[0].copy(doseAmount = 9.0), true)
     deleteDose(doses[0], true)

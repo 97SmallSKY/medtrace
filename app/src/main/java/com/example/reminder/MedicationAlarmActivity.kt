@@ -225,7 +225,8 @@ class MedicationAlarmActivity : ComponentActivity() {
               try {
                 val app = application as MedTraceApp
                 if (scheduleId > 0L) {
-                  app.container.repository.markAlarmDoseSnoozed(scheduleId, scheduledDate, doseAmount)
+                  val snoozeAt = System.currentTimeMillis() + 15 * 60_000L
+                  app.container.repository.markAlarmDoseSnoozed(scheduleId, scheduledDate, doseAmount, snoozeAt)
                   ReminderScheduler.scheduleSnoozeAlarm(
                     context = this@MedicationAlarmActivity,
                     scheduleId = scheduleId,
@@ -236,7 +237,7 @@ class MedicationAlarmActivity : ComponentActivity() {
                     mealNote = mealNote,
                     timeOfDay = timeOfDay,
                     scheduledDate = scheduledDate,
-                    delayMinutes = 15,
+                    triggerAt = snoozeAt,
                   )
                 }
               } finally {

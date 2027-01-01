@@ -126,7 +126,7 @@ class V14FeaturesTest {
       sqlite.version = 6
     }
     val db = Room.databaseBuilder(context, MedTraceDatabase::class.java, name)
-      .addMigrations(MedTraceDatabase.MIGRATION_6_7).build()
+      .addMigrations(MedTraceDatabase.MIGRATION_6_7, MedTraceDatabase.MIGRATION_7_8).build()
     try {
       val drug = db.medicationDao().observeAllMedicationsIncludingDeleted().first().single()
       assertEquals(3L, drug.id)
@@ -398,9 +398,10 @@ class V14InteractionTest {
         onUpdateCheckup = { fail() }, onDeleteCheckup = { deleted = it },
         onSelectDate = {}, onGoToToday = {}, onOpenInventory = {}, onOpenQuickRecord = {},
         onToggleMed = { _, _ -> fail() }, onSaveMedStatus = { _, _, _, _, _ -> fail() },
-        onToggleCheckup = { fail() }, onConfirmGroupAll = { _, _ -> fail() },
+        onToggleCheckup = { fail() },
       )
     }
+    compose.onNodeWithTag("today_confirm_all_08:00").assertDoesNotExist()
     val medicine = compose.onNodeWithText(med.name)
     medicine.performScrollTo().performClick()
     compose.onNodeWithTag("save_log_status_button").assertDoesNotExist()

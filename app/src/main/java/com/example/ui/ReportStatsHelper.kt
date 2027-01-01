@@ -25,8 +25,9 @@ data class AdherenceSummary(
   val dayIsos: List<String>,
   val medRows: List<MedMatrixRow>,
 ) {
+  val hasRecords: Boolean get() = totalPlanned > 0
   val formattedRate: String
-    get() = String.format(Locale.US, "%.1f%%", adherenceRatePercent)
+    get() = if (hasRecords) String.format(Locale.US, "%.1f%%", adherenceRatePercent) else "--"
 
   val roundedRateInt: Int
     get() = adherenceRatePercent.toInt().coerceIn(0, 100)
@@ -56,14 +57,14 @@ object ReportStatsHelper {
     val filtered = logs.filter { it.status != MedStatus.DELETED && it.scheduledDate in startIso..endIso }
 
     val taken = filtered.count { it.status == MedStatus.TAKEN }
-    val delayed = filtered.count { it.status == MedStatus.DELAYED }
+    val delayedTaken = filtered.count { it.status == MedStatus.DELAYED && it.actualTakenAt != null }
     val skipped = filtered.count { it.status == MedStatus.SKIPPED }
     val missed = filtered.count { it.status == MedStatus.MISSED }
     // 已完成的计划分母包含已服/推迟/跳过/漏服（不含今天尚未到点的 PENDING）
-    val settledTotal = taken + delayed + skipped + missed
+    val settledTotal = taken + delayedTaken + skipped + missed
     val rate =
-      if (settledTotal > 0) (taken.toFloat() / settledTotal.toFloat()) * 100f
-      else 100f
+      if (settledTotal > 0) ((taken + delayedTaken).toFloat() / settledTotal.toFloat()) * 100f
+      else 0f
 
     val medRows =
       filtered
@@ -78,7 +79,7 @@ object ReportStatsHelper {
                 when {
                   dayItems.any { it.status == MedStatus.MISSED } -> MedStatus.MISSED
                   dayItems.any { it.status == MedStatus.SKIPPED } -> MedStatus.SKIPPED
-                  dayItems.any { it.status == MedStatus.DELAYED } -> MedStatus.DELAYED
+                  dayItems.any { it.status == MedStatus.DELAYED && it.actualTakenAt != null } -> MedStatus.DELAYED
                   dayItems.all { it.status == MedStatus.TAKEN } -> MedStatus.TAKEN
                   else -> MedStatus.PENDING
                 }
@@ -92,7 +93,7 @@ object ReportStatsHelper {
       rangeLabel = DateUtils.formatRangeLabel(startIso, endIso),
       totalPlanned = settledTotal,
       takenCount = taken,
-      delayedCount = delayed,
+      delayedCount = delayedTaken,
       skippedCount = skipped,
       missedCount = missed,
       adherenceRatePercent = rate,
@@ -102,7 +103,8 @@ object ReportStatsHelper {
   }
 
   fun formatSummaryLine(summary: AdherenceSummary): String =
-    "时间范围：${summary.rangeLabel}｜按时服药率 ${summary.formattedRate}（按时 ${summary.takenCount} / 推迟 ${summary.delayedCount} / 跳过 ${summary.skippedCount} / 漏服 ${summary.missedCount}）"
+    if (!summary.hasRecords) "时间范围：${summary.rangeLabel}｜暂无有效服药记录"
+    else "时间范围：${summary.rangeLabel}｜服药完成率 ${summary.formattedRate}（按时 ${summary.takenCount} / 推迟已服 ${summary.delayedCount} / 跳过 ${summary.skippedCount} / 漏服 ${summary.missedCount}）"
 
   fun formatActiveMedsLine(meds: List<com.example.data.local.MedicationEntity>): String =
     if (meds.isEmpty()) "无在服药品"

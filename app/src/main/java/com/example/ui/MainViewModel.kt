@@ -11,6 +11,8 @@ import com.example.data.local.AiAdviceEntity
 import com.example.data.local.AppointmentType
 import com.example.data.local.CheckupRecordEntity
 import com.example.data.local.CheckupStatus
+import com.example.data.local.CheckInUndo
+import com.example.data.local.isPendingDose
 import com.example.data.local.DateUtils
 import com.example.data.local.DoctorOrderEntity
 import com.example.data.local.DrugCatalogEntity
@@ -119,7 +121,7 @@ data class TodayTimeGroup(
           is TodayItem.MedItem ->
             !item.isVirtualUnrecorded &&
               (item.log.status == MedStatus.TAKEN ||
-                item.log.status == MedStatus.DELAYED ||
+                (item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null) ||
                 item.log.status == MedStatus.SKIPPED)
           is TodayItem.CheckupItem -> item.checkup.status != CheckupStatus.UPCOMING
         }
@@ -169,6 +171,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   val reminderPrompt = _reminderPrompt.asStateFlow()
   private val _selectedDateIso = MutableStateFlow(todayIso)
   private val _selectedMedId = MutableStateFlow<Long?>(null)
+  private val _checkInUndo = MutableStateFlow<CheckInUndo?>(null)
+  val checkInUndo = _checkInUndo.asStateFlow()
   private val _snackbarMessage = MutableStateFlow<String?>(null)
   val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
   private val _transcribingOrderId = MutableStateFlow<Long?>(null)
@@ -219,7 +223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
       // 删除标记仍占用当天计划，日历和任务列表只统计可见记录。
       val logsByDate = core.allLogs.filterNot {
-        it.status == MedStatus.PENDING && it.scheduledDate >= todayIso && medMap[it.medicationId]?.isDeleted != false
+        it.isPendingDose && it.scheduledDate >= todayIso && medMap[it.medicationId]?.isDeleted != false
       }.groupBy { it.scheduledDate }
       val dayStatusByIso =
         logsByDate.mapValues { (dateIso, records) ->
@@ -229,11 +233,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           when {
             isPast && hasVirtualDose -> CalendarDayStatus.HAS_MISSED
             dayLogs.isEmpty() -> CalendarDayStatus.NONE
-            dayLogs.any { it.status == MedStatus.MISSED || (it.status == MedStatus.PENDING && isPast) } ->
+            dayLogs.any { it.status == MedStatus.MISSED || (it.isPendingDose && isPast) } ->
               CalendarDayStatus.HAS_MISSED
             !hasVirtualDose && dayLogs.all { it.status == MedStatus.TAKEN } ->
               CalendarDayStatus.ALL_DONE
-            dayLogs.any { it.status == MedStatus.DELAYED || it.status == MedStatus.SKIPPED || it.status == MedStatus.TAKEN } ->
+            dayLogs.any { (it.status == MedStatus.DELAYED && it.actualTakenAt != null) || it.status == MedStatus.SKIPPED || it.status == MedStatus.TAKEN } ->
               CalendarDayStatus.PARTIAL_OR_DELAYED
             else -> CalendarDayStatus.NONE
           }
@@ -413,10 +417,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     saveMedicationLogStatus(
       item = item,
       newStatus = nextStatus,
-      actualTimeOfDay = item.log.scheduledTimeOfDay,
+      actualTimeOfDay = DateUtils.formatTime(System.currentTimeMillis()),
+      offerUndo = true,
       note = item.log.note,
       syncStock = syncStock,
     )
+  }
+
+  fun dismissCheckInUndo() {
+    _checkInUndo.value = null
+  }
+
+  fun undoCheckIn(change: CheckInUndo) {
+    dismissCheckInUndo()
+    viewModelScope.launch {
+      repository.undoCheckIn(change)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+    }
   }
 
   fun saveMedicationLogStatus(
@@ -425,9 +442,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     actualTimeOfDay: String?,
     note: String,
     syncStock: Boolean,
+    offerUndo: Boolean = false,
   ) {
+    dismissCheckInUndo()
     viewModelScope.launch {
-      repository.upsertMedicationLogStatus(
+      val change = repository.upsertMedicationLogStatus(
         existingLogId = if (item.isVirtualUnrecorded) null else item.log.id,
         scheduleId = item.log.scheduleId,
         medicationId = item.log.medicationId,
@@ -451,6 +470,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       } else if (item.log.scheduledDate == todayIso && newStatus == MedStatus.PENDING) {
         ReminderScheduler.scheduleAllActiveReminders(app, database)
       }
+      if (offerUndo) {
+        _checkInUndo.value = change
+        return@launch
+      }
       val stockSuffix = if (syncStock) "（已同步更新库存）" else "（未改动当前库存）"
       _snackbarMessage.value =
         when (newStatus) {
@@ -472,30 +495,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun confirmGroupAll(group: TodayTimeGroup, syncStock: Boolean = true) {
-    viewModelScope.launch {
-      val medPairs =
-        group.items
-          .filterIsInstance<TodayItem.MedItem>()
-          .map { it.log to it.isVirtualUnrecorded }
-      val checkupIds = group.items.filterIsInstance<TodayItem.CheckupItem>().map { it.checkup.id }
-      repository.confirmAllForDate(medPairs, checkupIds, syncStock = syncStock)
-      medPairs.forEach { (log, _) ->
-        if (log.scheduledDate == todayIso) {
-          log.scheduleId?.let { ReminderScheduler.cancelOverdueAndSnoozeAlarm(app, it) }
-        }
-      }
-      ReminderScheduler.scheduleAllActiveReminders(app, database)
-      _snackbarMessage.value = "已确认 ${group.timeOfDay} 组全部待办"
-    }
-  }
-
   fun restockMedication(med: MedicationEntity, addAmount: Double, label: String? = null) {
     if (addAmount <= 0.0) return
     viewModelScope.launch {
       repository.adjustMedicationStock(med.id, addAmount)
       val formatted = QuantityFormatter.formatWithUnit(addAmount, med.unit)
       _snackbarMessage.value = label ?: "${med.shortName} 已补货 +$formatted"
+    }
+  }
+
+  fun setRestockReminder(id: Long, enabled: Boolean, hint: String) {
+    viewModelScope.launch {
+      repository.setRestockReminder(id, enabled)
+      showMessage(hint)
     }
   }
 
@@ -508,6 +520,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun deleteSingleDayMedicationDose(item: TodayItem.MedItem, restoreStock: Boolean) {
+    dismissCheckInUndo()
     viewModelScope.launch {
       val log = item.log
       repository.deleteSingleDayMedicationDose(

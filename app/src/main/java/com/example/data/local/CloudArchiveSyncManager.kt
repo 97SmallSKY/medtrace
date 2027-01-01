@@ -39,7 +39,7 @@ object CloudArchiveSyncManager {
     "customDrugs" to "drug_catalog",
   )
   private val booleans = setOf(
-    "reminderEnabled", "isActive", "isDeleted", "enabled", "overdueAlarmEnabled", "isAiExtracted", "isUserCustom",
+    "reminderEnabled", "restockReminderEnabled", "isActive", "isDeleted", "enabled", "overdueAlarmEnabled", "isAiExtracted", "isUserCustom",
   )
 
   // 同一份字段映射用于 Room 和旧版只读 SQLite 文件。旧版缺失的列沿用实体默认值。
@@ -117,6 +117,7 @@ object CloudArchiveSyncManager {
               remainingCount = item.remainingCount, packSize = item.packSize,
               lowStockThreshold = item.lowStockThreshold, dailyDosage = item.dailyDosage,
               dosageNote = item.dosageNote, reminderEnabled = item.reminderEnabled,
+              restockReminderEnabled = item.restockReminderEnabled,
               isActive = item.isActive, isDeleted = item.isDeleted, updatedAt = item.updatedAt,
             ).also { db.medicationDao().update(it) }
           }
@@ -127,7 +128,7 @@ object CloudArchiveSyncManager {
       }
 
       fun scheduleKey(s: MedicationScheduleEntity) =
-        listOf(s.medicationId, s.timeOfDay, s.courseType, s.scheduleMode, s.isDeleted)
+        listOf(s.medicationId, s.timeOfDay, s.courseType, s.scheduleMode, s.isDeleted, s.groupId, s.groupName)
       val schedules = local.schedules.associateTo(mutableMapOf()) { scheduleKey(it) to it.id }
       val schedIdMap = mutableMapOf<Long, Long>()
       for (item in cloud.schedules) {

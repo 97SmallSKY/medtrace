@@ -8,7 +8,56 @@ import kotlinx.coroutines.withContext
 internal fun replacedScheduleIds(schedules: List<MedicationScheduleEntity>): Set<Long> =
   schedules.mapTo(mutableSetOf()) { it.id }
 
-class MedTraceRepository(private val db: MedTraceDatabase) {
+data class CheckInUndo(
+  val logId: Long,
+  val previous: MedicationLogEntity?,
+  val medicationId: Long?,
+  val stockDelta: Double,
+)
+
+class MedTraceRepository(
+  private val db: MedTraceDatabase,
+  private val onLowStock: (MedicationEntity) -> Unit = {},
+) {
+  private inner class DoseChanges {
+    val notifications = mutableListOf<MedicationEntity>()
+
+    suspend fun adjustStock(id: Long, delta: Double): Double {
+      val dao = db.medicationDao()
+      val before = dao.getMedicationById(id)!!.remainingCount
+      dao.adjustStock(id, delta)
+      val med = dao.getMedicationById(id)!!
+      if (med.remainingCount < before && med.isActive && !med.isDeleted &&
+        med.restockReminderEnabled && med.remainingCount <= med.lowStockThreshold
+      ) {
+        notifications.add(med)
+      }
+      return med.remainingCount - before
+    }
+  }
+
+  // 同一批次可多次扣减同一种药。每次保留扣减后的余量，事务成功后再发通知。
+  private suspend fun <T> doseTransaction(block: suspend DoseChanges.() -> T): T {
+    val changes = DoseChanges()
+    val result = db.withTransaction { changes.block() }
+    changes.notifications.forEach(onLowStock)
+    return result
+  }
+
+  suspend fun setRestockReminder(id: Long, enabled: Boolean) =
+    db.medicationDao().setRestockReminder(id, enabled)
+
+  suspend fun undoCheckIn(change: CheckInUndo) {
+    db.withTransaction {
+      val old = change.previous
+      if (old == null) db.logDao().deleteInsertedCheckIn(change.logId)
+      else db.logDao().updateLogDetail(old.id, old.status, old.actualTakenAt, old.note)
+      if (change.stockDelta != 0.0) {
+        db.medicationDao().adjustStock(change.medicationId!!, -change.stockDelta)
+      }
+    }
+  }
+
   val activeMedications: Flow<List<MedicationEntity>> =
     db.medicationDao().observeActiveMedications()
   val stoppedMedications: Flow<List<MedicationEntity>> = db.medicationDao().observeStoppedMedications()
@@ -138,7 +187,7 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
     syncStock: Boolean = true,
   ) =
     withContext(Dispatchers.IO) {
-      db.withTransaction {
+      doseTransaction {
         val newConsumed = newStatus == MedStatus.TAKEN || newStatus == MedStatus.DELAYED
         val actualAt =
           if (newConsumed) {
@@ -157,8 +206,9 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
             it.status == MedStatus.TAKEN || (it.status == MedStatus.DELAYED && it.actualTakenAt != null)
           } ?: false
 
-        if (existing != null) {
+        val logId = if (existing != null) {
           db.logDao().updateLogDetail(existing.id, newStatus, actualAt, note.trim())
+          existing.id
         } else {
           db.logDao()
             .insert(
@@ -180,10 +230,10 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
             )
         }
 
-        if (syncStock && medicationId != null && oldConsumed != newConsumed) {
-          val delta = if (newConsumed) -doseAmount else doseAmount
-          db.medicationDao().adjustStock(medicationId, delta)
-        }
+        val stockDelta = if (syncStock && medicationId != null && oldConsumed != newConsumed) {
+          adjustStock(medicationId, if (newConsumed) -doseAmount else doseAmount)
+        } else 0.0
+        CheckInUndo(logId, existing, medicationId, stockDelta)
       }
     }
 
@@ -194,25 +244,24 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
 
   suspend fun confirmAllForDate(
     items: List<Pair<MedicationLogEntity, Boolean>>, // (log, isVirtual)
-    checkupIds: List<Long>,
+    checkupIds: List<Long> = emptyList(),
     syncStock: Boolean = true,
   ) =
     withContext(Dispatchers.IO) {
-      db.withTransaction {
+      doseTransaction {
         val now = System.currentTimeMillis()
-        items.forEach { (log, isVirtual) ->
-          val alreadyDone = !isVirtual && (log.status == MedStatus.TAKEN || log.status == MedStatus.DELAYED)
-          if (!alreadyDone) {
-            val actualAt = DateUtils.epochForIsoAndTime(log.scheduledDate, log.scheduledTimeOfDay)
-            if (isVirtual) {
-              db.logDao().insert(log.copy(id = 0, status = MedStatus.TAKEN, actualTakenAt = actualAt))
-            } else {
-              db.logDao().updateLogDetail(log.id, MedStatus.TAKEN, actualAt, log.note)
-            }
-            if (syncStock && log.medicationId != null) {
-              db.medicationDao().adjustStock(log.medicationId, -log.doseAmount, now)
-            }
+        items.forEach { (item, isVirtual) ->
+          val current = if (isVirtual) {
+            item.scheduleId?.let { db.logDao().findByScheduleAndDate(it, item.scheduledDate) }
+          } else db.logDao().getLogById(item.id) ?: return@forEach
+          val log = current ?: item
+          if (current != null && !current.isPendingDose) return@forEach
+          if (current == null) {
+            db.logDao().insert(log.copy(id = 0, status = MedStatus.TAKEN, actualTakenAt = now))
+          } else {
+            db.logDao().updateLogDetail(log.id, MedStatus.TAKEN, now, log.note)
           }
+          if (syncStock && log.medicationId != null) adjustStock(log.medicationId, -log.doseAmount)
         }
         checkupIds.forEach { id -> db.checkupDao().updateStatus(id, CheckupStatus.DONE) }
       }
@@ -364,7 +413,7 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
     syncStock: Boolean,
   ) =
     withContext(Dispatchers.IO) {
-      db.withTransaction {
+      doseTransaction {
         val cleanName = name.trim()
         val shortName = if (cleanName.length > 5) cleanName.take(4) else cleanName
         val safeSpec = spec.trim().ifBlank { "常规规格" }
@@ -394,7 +443,7 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
           )
 
         if (syncStock && linkedMedicationId != null) {
-          db.medicationDao().adjustStock(linkedMedicationId, -safeDose)
+          adjustStock(linkedMedicationId, -safeDose)
         }
 
         if (db.drugCatalogDao().findExact(cleanName, safeSpec) == null) {
@@ -427,11 +476,11 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
     doseAmount: Double,
   ) =
     withContext(Dispatchers.IO) {
-      db.withTransaction {
-        val schedule = db.scheduleDao().getScheduleById(scheduleId) ?: return@withTransaction
-        val med = db.medicationDao().getMedicationById(schedule.medicationId) ?: return@withTransaction
+      doseTransaction {
+        val schedule = db.scheduleDao().getScheduleById(scheduleId) ?: return@doseTransaction
+        val med = db.medicationDao().getMedicationById(schedule.medicationId) ?: return@doseTransaction
         val existing = db.logDao().findByScheduleAndDate(scheduleId, scheduledDate)
-        if (existing?.status == MedStatus.DELETED) return@withTransaction
+        if (existing?.status == MedStatus.DELETED) return@doseTransaction
         val alreadyConsumed =
           existing?.let {
             it.status == MedStatus.TAKEN || (it.status == MedStatus.DELAYED && it.actualTakenAt != null)
@@ -462,28 +511,29 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
             )
         }
         if (!alreadyConsumed) {
-          db.medicationDao().adjustStock(med.id, -effectiveDose, now)
+          adjustStock(med.id, -effectiveDose)
         }
       }
     }
 
   /**
-   * 锁屏响铃界面点击「推迟 15 分钟」：标记状态为 DELAYED（暂不扣减库存，等待 15 分钟后确认已服再扣减）。
+   * 锁屏响铃界面点击「推迟 15 分钟」：保持待服，续响后确认已服才扣库存。
    */
   suspend fun markAlarmDoseSnoozed(
     scheduleId: Long,
     scheduledDate: String,
     doseAmount: Double,
+    snoozeAtMillis: Long = System.currentTimeMillis() + 15 * 60_000L,
   ) =
     withContext(Dispatchers.IO) {
       db.withTransaction {
         val schedule = db.scheduleDao().getScheduleById(scheduleId) ?: return@withTransaction
         val med = db.medicationDao().getMedicationById(schedule.medicationId) ?: return@withTransaction
         val existing = db.logDao().findByScheduleAndDate(scheduleId, scheduledDate)
-        if (existing?.status == MedStatus.DELETED) return@withTransaction
+        val note = "已推迟至 ${DateUtils.formatTime(snoozeAtMillis)} 再响"
         if (existing != null) {
-          if (existing.status != MedStatus.TAKEN) {
-            db.logDao().updateLogDetail(existing.id, MedStatus.DELAYED, null, "闹钟推迟 15 分钟续响")
+          if (existing.isPendingDose) {
+            db.logDao().updateLogDetail(existing.id, MedStatus.PENDING, null, note)
           }
         } else {
           db.logDao()
@@ -499,9 +549,9 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
                 scheduledDate = scheduledDate,
                 scheduledTimeOfDay = schedule.timeOfDay,
                 scheduledAt = DateUtils.epochForIsoAndTime(scheduledDate, schedule.timeOfDay),
-                status = MedStatus.DELAYED,
+                status = MedStatus.PENDING,
                 actualTakenAt = null,
-                note = "闹钟推迟 15 分钟续响",
+                note = note,
               )
             )
         }

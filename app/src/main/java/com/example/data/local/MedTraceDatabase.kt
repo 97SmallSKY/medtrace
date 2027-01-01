@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
       HospitalHistoryEntity::class,
       DrugCatalogEntity::class,
     ],
-  version = 7,
+  version = 8,
   exportSchema = false,
 )
 abstract class MedTraceDatabase : RoomDatabase() {
@@ -148,6 +148,14 @@ abstract class MedTraceDatabase : RoomDatabase() {
         }
       }
 
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE medications ADD COLUMN restockReminderEnabled INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE medication_schedules ADD COLUMN groupId TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE medication_schedules ADD COLUMN groupName TEXT NOT NULL DEFAULT ''")
+      }
+    }
+
     fun getInstance(context: Context): MedTraceDatabase =
       instance
         ?: synchronized(this) {
@@ -158,7 +166,7 @@ abstract class MedTraceDatabase : RoomDatabase() {
               MedTraceDatabase::class.java,
               "medtrace.db",
             )
-              .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+              .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
               .build()
               .also { instance = it }
           }

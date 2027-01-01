@@ -84,6 +84,7 @@ import com.example.data.local.DateUtils
 import com.example.data.local.DoctorOrderEntity
 import com.example.data.local.LinkedMedIds
 import com.example.data.local.MedStatus
+import com.example.data.local.isPendingDose
 import com.example.data.local.MedicalVisitEntity
 import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationLogEntity
@@ -241,7 +242,7 @@ internal fun buildTimelineEvents(uiState: TodayUiState): List<TimelineEvent> {
   }
 
   // Completely exclude PENDING logs from Timeline (pending stays strictly on 01 今日)
-  val completedLogs = uiState.allLogs.filter { it.status != MedStatus.DELETED && it.status != MedStatus.PENDING }
+  val completedLogs = uiState.allLogs.filter { it.status != MedStatus.DELETED && !it.isPendingDose }
   val groupedLogs =
     completedLogs.groupBy { log ->
       val medKey = log.medicationId?.toString() ?: log.medicationNameSnapshot
@@ -405,11 +406,11 @@ fun TimelineScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            AdherenceMiniRing(percent = report30.adherenceRatePercent)
+            AdherenceMiniRing(percent = report30.adherenceRatePercent, hasRecords = report30.hasRecords)
             Spacer(modifier = Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
               Text(
-                text = "近 30 天服药依从率",
+                text = "近 30 天服药完成率",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MedTextPrimary,
               )
@@ -729,7 +730,7 @@ fun TimelineScreen(
   openedMedAgg?.let { agg ->
     val liveLogs =
       uiState.allLogs.filter {
-        it.status != MedStatus.DELETED && it.status != MedStatus.PENDING &&
+        it.status != MedStatus.DELETED && !it.isPendingDose &&
           it.scheduledDate == agg.dateIso &&
           (it.medicationId?.toString() ?: it.medicationNameSnapshot) == agg.medKey
       }
@@ -780,7 +781,7 @@ private fun RangeChip(
 }
 
 @Composable
-private fun AdherenceMiniRing(percent: Float) {
+private fun AdherenceMiniRing(percent: Float, hasRecords: Boolean) {
   val sweep = (percent.coerceIn(0f, 100f) / 100f) * 360f
   Box(modifier = Modifier.size(60.dp), contentAlignment = Alignment.Center) {
     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -792,7 +793,7 @@ private fun AdherenceMiniRing(percent: Float) {
         useCenter = false,
         style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
       )
-      drawArc(
+      if (hasRecords && sweep > 0f) drawArc(
         color = MedGreen,
         startAngle = -90f,
         sweepAngle = sweep,
@@ -801,7 +802,7 @@ private fun AdherenceMiniRing(percent: Float) {
       )
     }
     Text(
-      text = "${percent.toInt()}%",
+      text = if (hasRecords) "${percent.toInt()}%" else "--",
       style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
       color = MedTextPrimary,
     )
@@ -985,7 +986,7 @@ private fun MedAggregatedTimelineCard(item: TimelineEvent.MedAggregated, onClick
             BadgeChip("已服 ${item.takenCount}", MedGreenSoft, MedGreen)
           }
           if (item.delayedCount > 0) {
-            BadgeChip("推迟 ${item.delayedCount}", MedAmberSoft, MedAmber)
+            BadgeChip("推迟已服 ${item.delayedCount}", MedAmberSoft, MedAmber)
           }
           if (item.skippedCount > 0) {
             BadgeChip("跳过 ${item.skippedCount}", MedNeutralPillBg, MedTextSecondary)

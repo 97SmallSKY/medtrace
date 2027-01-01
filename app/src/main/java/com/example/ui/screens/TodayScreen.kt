@@ -80,6 +80,7 @@ import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.FormPresets
 import com.example.data.local.MedStatus
+import com.example.data.local.isPendingDose
 import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationEnums
 import com.example.data.local.QuantityFormatter
@@ -121,7 +122,6 @@ fun TodayScreen(
   onToggleMed: (TodayItem.MedItem, Boolean) -> Unit,
   onSaveMedStatus: (TodayItem.MedItem, String, String?, String, Boolean) -> Unit,
   onToggleCheckup: (TodayItem.CheckupItem) -> Unit,
-  onConfirmGroupAll: (TodayTimeGroup, Boolean) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var statusDialogMed by remember { mutableStateOf<TodayItem.MedItem?>(null) }
@@ -225,7 +225,6 @@ fun TodayScreen(
           TimeGroupSection(
             group = group,
             isPastDate = uiState.selectedDateIso < uiState.todayIso,
-            isFutureDate = uiState.isViewingFuture,
             onToggleMed = { item ->
               if (uiState.isViewingFuture) {
                 // Future preview mode does not allow premature check-off
@@ -242,9 +241,6 @@ fun TodayScreen(
             onRequestDelete = { pendingDelete = it },
             onToggleCheckup = { item ->
               if (!uiState.isViewingFuture) onToggleCheckup(item)
-            },
-            onConfirmAll = {
-              if (!uiState.isViewingFuture) onConfirmGroupAll(group, true)
             },
           )
         }
@@ -482,13 +478,11 @@ private fun TodayHeader(
 private fun TimeGroupSection(
   group: TodayTimeGroup,
   isPastDate: Boolean,
-  isFutureDate: Boolean,
   onToggleMed: (TodayItem.MedItem) -> Unit,
   onOpenMedStatusSheet: (TodayItem.MedItem) -> Unit,
   onOpenCheckup: (TodayItem.CheckupItem) -> Unit,
   onRequestDelete: (TodayItem) -> Unit,
   onToggleCheckup: (TodayItem.CheckupItem) -> Unit,
-  onConfirmAll: () -> Unit,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Row(
@@ -530,7 +524,7 @@ private fun TimeGroupSection(
                     when {
                       item.isVirtualUnrecorded && isPastDate -> TaskStatusKind.MISSED
                       item.log.status == MedStatus.TAKEN -> TaskStatusKind.DONE
-                      item.log.status == MedStatus.DELAYED -> TaskStatusKind.DELAYED
+                      item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null -> TaskStatusKind.DELAYED
                       item.log.status == MedStatus.SKIPPED -> TaskStatusKind.SKIPPED
                       item.log.status == MedStatus.MISSED -> TaskStatusKind.MISSED
                       else -> TaskStatusKind.PENDING
@@ -538,7 +532,7 @@ private fun TimeGroupSection(
                   val statusHint =
                     when {
                       item.isVirtualUnrecorded && isPastDate -> " · 未记录"
-                      item.log.status == MedStatus.DELAYED -> " · 已推迟"
+                      item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null -> " · 已推迟"
                       item.log.status == MedStatus.SKIPPED -> " · 已跳过"
                       item.log.status == MedStatus.MISSED -> " · 漏服"
                       item.log.actualTakenAt != null && item.log.status == MedStatus.TAKEN && isPastDate ->
@@ -588,33 +582,6 @@ private fun TimeGroupSection(
             HorizontalDivider(
               modifier = Modifier.padding(start = 76.dp, end = 16.dp),
               color = MedDivider.copy(alpha = 0.65f),
-            )
-          }
-        }
-
-        if (!isFutureDate) {
-          HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .height(48.dp)
-                .clickable(enabled = !group.allDone, onClick = onConfirmAll)
-                .testTag("today_confirm_all_${group.timeOfDay}"),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Check,
-              contentDescription = null,
-              tint = if (group.allDone) MedGreenDark else MedRed,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = if (group.allDone) "本组已全部确认" else stringResource(R.string.action_confirm_all),
-              style = MaterialTheme.typography.labelLarge,
-              color = if (group.allDone) MedGreenDark else MedRed,
             )
           }
         }
@@ -815,7 +782,11 @@ private fun MedicationTaskDetailDialog(
   var editing by remember { mutableStateOf(false) }
   var selectedStatus by remember {
     mutableStateOf(
-      if (item.isVirtualUnrecorded && isHistoryMode) MedStatus.TAKEN else item.log.status
+      when {
+        item.isVirtualUnrecorded && isHistoryMode -> MedStatus.TAKEN
+        item.log.isPendingDose -> MedStatus.PENDING
+        else -> item.log.status
+      }
     )
   }
   var actualTime by remember {
@@ -851,7 +822,7 @@ private fun MedicationTaskDetailDialog(
 
         if (!editing) {
           val status = if (item.isVirtualUnrecorded && isHistoryMode) "未记录"
-            else FormPresets.statuses[item.log.status] ?: "待服"
+            else FormPresets.statuses[selectedStatus] ?: "待服"
           val actual = item.log.actualTakenAt?.let { DateUtils.formatFullDateTime(it) } ?: "未记录"
           val remaining = item.remainingCount?.let { QuantityFormatter.formatWithUnit(it, item.unit) } ?: "未关联库存"
           Surface(color = MedSurfaceMuted, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {

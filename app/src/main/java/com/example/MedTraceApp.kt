@@ -15,7 +15,9 @@ import kotlinx.coroutines.launch
 
 class AppContainer(context: android.content.Context) {
   val database: MedTraceDatabase = MedTraceDatabase.getInstance(context)
-  val repository: MedTraceRepository = MedTraceRepository(database)
+  val repository: MedTraceRepository = MedTraceRepository(database) { medication ->
+    ReminderScheduler.postLowStockNotification(context.applicationContext, medication)
+  }
   val configStore: SecureConfigStore = SecureConfigStore(context)
 }
 

@@ -105,6 +105,7 @@ fun MedicationInventoryScreen(
   onSelectMedication: (Long) -> Unit,
   onRestock: (MedicationEntity, Double, String?) -> Unit,
   onUpdateMedication: (MedicationEntity, String) -> Unit,
+  onSetRestockReminder: (Long, Boolean, String) -> Unit,
   onEditMedication: (MedicationEntity, Boolean) -> Unit,
   onStopMedicationPlan: (Long) -> Unit,
   onReactivateMedicationPlan: (Long) -> Unit,
@@ -228,7 +229,13 @@ fun MedicationInventoryScreen(
             onToggleReminder = { enabled ->
               onUpdateMedication(
                 hero.copy(reminderEnabled = enabled),
-                if (enabled) "已开启 ${hero.shortName} 补货提醒" else "已关闭补货提醒",
+                "${if (enabled) "已开启" else "已关闭"} ${hero.shortName} 服药提醒",
+              )
+            },
+            onToggleRestockReminder = { enabled ->
+              onSetRestockReminder(
+                hero.id, enabled,
+                "${if (enabled) "已开启" else "已关闭"} ${hero.shortName} 低库存通知",
               )
             },
             onRestockClick = { restockTarget = hero },
@@ -426,6 +433,7 @@ private fun FeaturedMedicationCard(
   onEditSchedulePlan: () -> Unit,
   onEditMedication: () -> Unit,
   onToggleReminder: (Boolean) -> Unit,
+  onToggleRestockReminder: (Boolean) -> Unit,
   onRestockClick: () -> Unit,
   onStopClick: () -> Unit,
   onDeleteClick: () -> Unit,
@@ -576,29 +584,15 @@ private fun FeaturedMedicationCard(
           )
         }
         HorizontalDivider(color = MedDivider.copy(alpha = 0.6f))
-        Row(
-          modifier = Modifier.fillMaxWidth().height(54.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Text(
-            text = stringResource(R.string.label_restock_reminder),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MedTextPrimary,
-          )
-          Switch(
-            checked = medication.reminderEnabled,
-            onCheckedChange = onToggleReminder,
-            colors =
-              SwitchDefaults.colors(
-                checkedThumbColor = MedSurface,
-                checkedTrackColor = MedGreen,
-                uncheckedThumbColor = MedSurface,
-                uncheckedTrackColor = MedEmptySlot,
-              ),
-            modifier = Modifier.testTag("inventory_reminder_switch"),
-          )
-        }
+        InventoryReminderRow(
+          "服药提醒", "控制本药到点提醒与超时响铃闹钟",
+          medication.reminderEnabled, onToggleReminder, "inventory_reminder_switch",
+        )
+        HorizontalDivider(color = MedDivider.copy(alpha = 0.6f))
+        InventoryReminderRow(
+          stringResource(R.string.label_restock_reminder), "服药扣库存后余量低于或等于预警阈值时发送通知",
+          medication.restockReminderEnabled, onToggleRestockReminder, "inventory_restock_reminder_switch",
+        )
       }
 
       Button(
@@ -937,4 +931,35 @@ private fun RestockDialog(
       }
     },
   )
+}
+
+@Composable
+private fun InventoryReminderRow(
+  title: String,
+  description: String,
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  tag: String,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Column(Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.bodyLarge, color = MedTextPrimary)
+      Text(description, style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
+    }
+    Switch(
+      checked = checked,
+      onCheckedChange = onCheckedChange,
+      colors = SwitchDefaults.colors(
+        checkedThumbColor = MedSurface,
+        checkedTrackColor = MedGreen,
+        uncheckedThumbColor = MedSurface,
+        uncheckedTrackColor = MedEmptySlot,
+      ),
+      modifier = Modifier.testTag(tag),
+    )
+  }
 }

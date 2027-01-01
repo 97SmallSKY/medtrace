@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.example.data.local.DateUtils
-import com.example.data.local.MedStatus
+import com.example.data.local.isPendingDose
 import com.example.data.local.MedTraceDatabase
 import com.example.data.local.ScheduleDoseResolver
 import com.example.data.logging.DiagnosticLogger
@@ -65,8 +65,7 @@ class AlarmReceiver : BroadcastReceiver() {
             ScheduleDoseResolver.resolveDoseForDate(schedule, scheduledDate) != null
           val log = db.logDao().findByScheduleAndDate(id, scheduledDate)
           val status = log?.status
-          val pendingDose = status == null || status == MedStatus.PENDING ||
-            (isSnooze && status == MedStatus.DELAYED && log.actualTakenAt == null)
+          val pendingDose = log == null || log.isPendingDose
           val deliver = validSchedule && pendingDose && (alarm || scheduledDate == DateUtils.formatIsoDate(now))
           val detail = "type=$type id=$id validSchedule=$validSchedule status=$status shouldRing=${alarm && deliver}"
           DiagnosticLogger.info(LogTag.NOTIFY, "$detail result=${if (deliver) "READY" else "SKIPPED"}")

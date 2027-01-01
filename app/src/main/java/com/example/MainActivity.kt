@@ -41,6 +41,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -79,6 +81,7 @@ import com.example.ui.screens.AddManualVisitDialog
 import com.example.ui.screens.MedicationWizardScreen
 import com.example.ui.screens.ReleaseUpdateDialog
 import com.example.ui.screens.SavedPlanReminderDialog
+import com.example.data.local.MedStatus
 import com.example.data.local.MedicationEntity
 import com.example.ui.screens.AdherenceReportScreen
 import com.example.ui.screens.AiConsultationScreen
@@ -213,6 +216,19 @@ private fun MedTraceRootApp(
     )
   }
 
+  val checkInUndo by viewModel.checkInUndo.collectAsStateWithLifecycle()
+  LaunchedEffect(checkInUndo) {
+    checkInUndo?.let { change ->
+      val action = if (change.previous?.status == MedStatus.TAKEN) "已取消打卡" else "已标记为已服"
+      val stock = if (change.stockDelta == 0.0) "未改动库存" else "已同步更新库存"
+      val result = snackbarHostState.showSnackbar(
+        "$action（$stock）", actionLabel = "撤销", duration = SnackbarDuration.Short,
+      )
+      if (result == SnackbarResult.ActionPerformed) viewModel.undoCheckIn(change)
+      else viewModel.dismissCheckInUndo()
+    }
+  }
+
   LaunchedEffect(snackbarMessage) {
     snackbarMessage?.let { msg ->
       snackbarHostState.showSnackbar(msg)
@@ -273,6 +289,7 @@ private fun MedTraceRootApp(
           onSelectMedication = viewModel::selectMedication,
           onRestock = viewModel::restockMedication,
           onUpdateMedication = viewModel::updateMedicationField,
+          onSetRestockReminder = viewModel::setRestockReminder,
           onEditMedication = ::openWizard,
           onStopMedicationPlan = viewModel::stopMedicationPlan,
           onReactivateMedicationPlan = viewModel::reactivateMedicationPlan,
@@ -366,7 +383,6 @@ private fun MedTraceRootApp(
                 onToggleMed = viewModel::toggleMedicationItem,
                 onSaveMedStatus = viewModel::saveMedicationLogStatus,
                 onToggleCheckup = { viewModel.toggleCheckup(it.checkup) },
-                onConfirmGroupAll = viewModel::confirmGroupAll,
               )
             MainTab.TIMELINE ->
               TimelineScreen(

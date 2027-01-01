@@ -160,6 +160,47 @@ class V21AiTimelineProfileAndThemeTest {
     model.viewModelScope.cancel()
   }
 
+  @Test fun sendingImmediatelyAfterSwitchUsesOnlySelectedSessionHistory() {
+    val config = AppConfig(aiBaseUrl = "https://example.org", aiBearerToken = "test", aiModel = "demo")
+    val repository = app.container.repository
+    val (medicationId, followUpId) = runBlocking {
+      listOf("用药", "复诊").map { topic ->
+        val id = repository.createAiSession(topic, 0, 1, 0, "demo")
+        repository.insertAiMessage(id, "USER", "${topic}问题")
+        repository.insertAiMessage(id, "ASSISTANT", "${topic}回复")
+        id
+      }
+    }
+    val requests = mutableListOf<List<ChatPayloadMessage>>()
+    val model = AiConsultationViewModel(app) { _, messages ->
+      requests.add(messages)
+      Result.success("已收到")
+    }
+    model.selectSession(medicationId)
+    compose.setContent { model.messages.collectAsState() }
+    compose.waitUntil(5000) {
+      shadowOf(android.os.Looper.getMainLooper()).idle()
+      model.messages.value.size == 2
+    }
+    compose.runOnIdle {
+      model.draftQuestion = "继续复诊"
+      model.selectSession(followUpId)
+      assertEquals(listOf("用药问题", "用药回复"), model.messages.value.map { it.contentMarkdown })
+      model.sendMessage(config, AssembledContext("", "", 0, ""), "系统提示", 30)
+    }
+    waitForSend(model)
+    model.viewModelScope.cancel()
+    assertEquals(
+      listOf(
+        ChatPayloadMessage("system", "系统提示"),
+        ChatPayloadMessage("user", "复诊问题"),
+        ChatPayloadMessage("assistant", "复诊回复"),
+        ChatPayloadMessage("user", "继续复诊"),
+      ),
+      requests.single(),
+    )
+  }
+
   @Test fun delayedFirstReplyDoesNotSelectSessionAfterStartingAnotherChat() {
     val config = AppConfig(aiBaseUrl = "https://example.org", aiBearerToken = "test", aiModel = "demo")
     val reply = CompletableDeferred<String>()

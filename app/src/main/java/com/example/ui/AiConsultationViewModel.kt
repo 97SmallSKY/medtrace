@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -178,7 +179,6 @@ class AiConsultationViewModel @JvmOverloads constructor(
     }
 
     val attachments = draftAttachments.toList()
-    val history = messages.value.takeLast(12)
     val existingId = _selectedSessionId.value
     val selectionAtSend = selectionVersion
     _errorMessage.value = null
@@ -186,6 +186,9 @@ class AiConsultationViewModel @JvmOverloads constructor(
 
     viewModelScope.launch {
       try {
+        val history =
+          if (existingId == null) emptyList()
+          else repository.observeAiMessages(existingId).first().takeLast(12)
         val now = System.currentTimeMillis()
         val systemPrompt = TimelineContextBuilder.renderPrompt(promptTemplate, assembledContext)
         val payload = mutableListOf(ChatPayloadMessage("system", systemPrompt))

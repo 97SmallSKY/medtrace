@@ -116,11 +116,6 @@ private enum class MainTab(
   PROFILE(R.string.nav_profile, Icons.Rounded.Person, Icons.Outlined.Person, "nav_profile"),
 }
 
-private enum class ArchiveAction(val label: String) {
-  CLEAR("清空档案"),
-  RESTORE_SAMPLE("恢复示例档案"),
-}
-
 private enum class SubScreen {
   NONE,
   INVENTORY,
@@ -144,7 +139,6 @@ private fun MedTraceRootApp(
 
   var currentTab by remember { mutableStateOf(MainTab.TODAY) }
   var subScreen by remember { mutableStateOf(SubScreen.NONE) }
-  var resetAction by remember { mutableStateOf<ArchiveAction?>(null) }
   var showQuickRecordSheet by remember { mutableStateOf(false) }
   var showTranscribeUnconfiguredDialog by remember { mutableStateOf(false) }
 
@@ -234,6 +228,7 @@ private fun MedTraceRootApp(
       ) { innerPadding ->
         MedicationInventoryScreen(
           medications = uiState.medications,
+          stoppedMedications = uiState.stoppedMedications,
           schedules = uiState.schedules,
           selectedMedicationId = uiState.selectedMedicationId,
           lowStockCount = uiState.lowStockCount,
@@ -243,7 +238,9 @@ private fun MedTraceRootApp(
           onRestock = viewModel::restockMedication,
           onUpdateMedication = viewModel::updateMedicationField,
           onEditMedication = ::openWizard,
-          onSoftDeleteMedication = viewModel::softDeleteMedication,
+          onStopMedicationPlan = viewModel::stopMedicationPlan,
+          onReactivateMedicationPlan = viewModel::reactivateMedicationPlan,
+          onHardDeleteMedication = viewModel::hardDeleteMedication,
           modifier = Modifier.padding(innerPadding),
         )
       }
@@ -323,8 +320,7 @@ private fun MedTraceRootApp(
                 uiState = uiState,
                 config = settingsState.config,
                 onEditMedication = { openWizard(it, plan = true) },
-                onSoftDeleteMedication = viewModel::softDeleteMedication,
-                onDeleteOneTimeLog = viewModel::deleteOneTimeLog,
+                onDeleteSingleDayMedicationDose = viewModel::deleteSingleDayMedicationDose,
                 onUpdateCheckup = viewModel::updateCheckup,
                 onDeleteCheckup = viewModel::deleteCheckup,
                 onSelectDate = viewModel::selectDate,
@@ -335,7 +331,6 @@ private fun MedTraceRootApp(
                 onSaveMedStatus = viewModel::saveMedicationLogStatus,
                 onToggleCheckup = { viewModel.toggleCheckup(it.checkup) },
                 onConfirmGroupAll = viewModel::confirmGroupAll,
-                onRestoreSampleData = { resetAction = ArchiveAction.RESTORE_SAMPLE },
               )
             MainTab.TIMELINE ->
               TimelineScreen(
@@ -388,32 +383,14 @@ private fun MedTraceRootApp(
               )
             MainTab.PROFILE ->
               ProfileSettingsScreen(
-                todayState = uiState,
                 settingsState = settingsState,
                 settingsViewModel = settingsViewModel,
-                onClearSampleData = { resetAction = ArchiveAction.CLEAR },
-                onRestoreSampleData = { resetAction = ArchiveAction.RESTORE_SAMPLE },
                 onShowMessage = viewModel::showMessage,
               )
           }
         }
       }
     }
-  }
-
-  resetAction?.let { action ->
-    AlertDialog(
-      onDismissRequest = { resetAction = null },
-      title = { Text(action.label) },
-      text = { Text("操作会清空现有健康记录和 AI 对话。系统会先自动创建本地备份，备份失败时停止操作。") },
-      confirmButton = {
-        TextButton(onClick = {
-          viewModel.resetArchive(action == ArchiveAction.RESTORE_SAMPLE, settingsViewModel::refreshLocalBackups)
-          resetAction = null
-        }) { Text("确认${action.label}", color = MedRed) }
-      },
-      dismissButton = { TextButton(onClick = { resetAction = null }) { Text("取消") } },
-    )
   }
 
   if (showQuickRecordSheet) {

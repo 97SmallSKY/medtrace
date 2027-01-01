@@ -53,7 +53,7 @@ object ReportStatsHelper {
   ): AdherenceSummary {
     val (startIso, endIso) = resolveRangeDates(range, todayIso)
     val dayIsos = DateUtils.daysBetweenInclusive(startIso, endIso)
-    val filtered = logs.filter { it.scheduledDate in startIso..endIso }
+    val filtered = logs.filter { it.status != MedStatus.DELETED && it.scheduledDate in startIso..endIso }
 
     val taken = filtered.count { it.status == MedStatus.TAKEN }
     val delayed = filtered.count { it.status == MedStatus.DELAYED }

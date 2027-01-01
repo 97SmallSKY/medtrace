@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MedTraceApp
@@ -27,13 +28,11 @@ import com.example.data.local.MedicationScheduleEntity
 import com.example.data.local.MedicationSchedulePlan
 import com.example.data.local.QuantityFormatter
 import com.example.data.local.ScheduleDoseResolver
-import com.example.data.local.SeedDataManager
 import com.example.data.local.VitalRecordEntity
 import com.example.data.local.VitalType
 import com.example.data.remote.AudioTranscriptionClient
 import com.example.reminder.AlarmReceiver
 import com.example.reminder.ReminderScheduler
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +53,20 @@ internal fun cancelRemovedTaskAlarm(context: Context, id: Long, isCheckup: Boole
     alarm.cancel()
   }
   if (!isCheckup) ReminderScheduler.cancelOverdueAndSnoozeAlarm(context, id)
+}
+
+// 日历和任务列表都先按完整日志排除已覆盖的计划，再计算当天的虚拟剂量。
+internal fun unrecordedDosesForDate(
+  dateIso: String,
+  dateLogs: List<MedicationLogEntity>,
+  schedules: List<MedicationScheduleEntity>,
+): Sequence<Pair<MedicationScheduleEntity, Double>> {
+  val coveredScheduleIds = dateLogs.mapNotNull { it.scheduleId }.toSet()
+  return schedules.asSequence()
+    .filter { it.id !in coveredScheduleIds }
+    .mapNotNull { schedule ->
+      ScheduleDoseResolver.resolveDoseForDate(schedule, dateIso)?.let { schedule to it }
+    }
 }
 
 enum class CalendarDayStatus {
@@ -135,7 +148,7 @@ data class TodayUiState(
   val schedules: List<MedicationScheduleEntity> = emptyList(),
   val lowStockCount: Int = 0,
   val selectedMedicationId: Long? = null,
-  val isSampleDataActive: Boolean = false,
+  val stoppedMedications: List<MedicationEntity> = emptyList(),
   val allLogs: List<MedicationLogEntity> = emptyList(),
   val allVisits: List<MedicalVisitEntity> = emptyList(),
   val allImages: List<MedicalImageEntity> = emptyList(),
@@ -173,9 +186,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       repository.allImages,
       repository.allDoctorOrders,
       repository.allCheckups,
-      SeedDataManager.observeIsSampleActive(application),
-    ) { visits, images, orders, checkups, sampleActive ->
-      ArchiveBundle(visits, images, orders, checkups, sampleActive)
+    ) { visits, images, orders, checkups ->
+      ArchiveBundle(visits, images, orders, checkups)
     }
 
   private val vitalsAndDictFlow =
@@ -201,25 +213,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
   val uiState: StateFlow<TodayUiState> =
-    combine(coreFlow, archiveFlow, vitalsAndDictFlow) { core, archive, vd ->
+    combine(coreFlow, archiveFlow, vitalsAndDictFlow, repository.stoppedMedications) { core, archive, vd, stopped ->
       val activeMeds =
         core.allMeds
           .filter { !it.isDeleted }
           .sortedWith(compareBy<MedicationEntity> { it.remainingCount - it.lowStockThreshold }.thenBy { it.id })
       val medMap = core.allMeds.associateBy { it.id }
+      val activeSchedules = core.schedules.filter { medMap[it.medicationId]?.isDeleted == false }
 
-      // Compute calendar status dot for every logged date (used by expanded month calendar + 7-day strip)
+      // 删除标记仍占用当天计划，日历和任务列表只统计可见记录。
       val logsByDate = core.allLogs.filterNot {
-        it.status == MedStatus.PENDING && it.scheduledDate >= todayIso && medMap[it.medicationId]?.isDeleted == true
+        it.status == MedStatus.PENDING && it.scheduledDate >= todayIso && medMap[it.medicationId]?.isDeleted != false
       }.groupBy { it.scheduledDate }
       val dayStatusByIso =
-        logsByDate.mapValues { (dateIso, dayLogs) ->
+        logsByDate.mapValues { (dateIso, records) ->
+          val dayLogs = records.filter { it.status != MedStatus.DELETED }
           val isPast = dateIso < todayIso
+          val hasVirtualDose = unrecordedDosesForDate(dateIso, records, activeSchedules).any()
           when {
+            isPast && hasVirtualDose -> CalendarDayStatus.HAS_MISSED
             dayLogs.isEmpty() -> CalendarDayStatus.NONE
             dayLogs.any { it.status == MedStatus.MISSED || (it.status == MedStatus.PENDING && isPast) } ->
               CalendarDayStatus.HAS_MISSED
-            dayLogs.all { it.status == MedStatus.TAKEN } ->
+            !hasVirtualDose && dayLogs.all { it.status == MedStatus.TAKEN } ->
               CalendarDayStatus.ALL_DONE
             dayLogs.any { it.status == MedStatus.DELAYED || it.status == MedStatus.SKIPPED || it.status == MedStatus.TAKEN } ->
               CalendarDayStatus.PARTIAL_OR_DELAYED
@@ -232,8 +248,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         (-6..0).map { offset ->
           val iso = DateUtils.offsetDaysIso(offset)
           val dayLogs = logsByDate[iso].orEmpty()
-          val hasLogs = dayLogs.isNotEmpty()
           val status = dayStatusByIso[iso] ?: CalendarDayStatus.NONE
+          val hasLogs = status != CalendarDayStatus.NONE || dayLogs.any { it.status != MedStatus.DELETED }
           DayStripItem(
             dateIso = iso,
             weekdayLabel = DateUtils.weekdayShortLabel(offset),
@@ -249,11 +265,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
       // Logs for currently selected date + dynamic backfill/preview via unified ScheduleDoseResolver
       val dateLogs = logsByDate[core.selectedDate].orEmpty()
-      val coveredScheduleIds = dateLogs.mapNotNull { it.scheduleId }.toSet()
       val isPastDate = core.selectedDate < todayIso
 
       val medItems = buildList {
-        dateLogs.forEach { log ->
+        dateLogs.filter { it.status != MedStatus.DELETED }.forEach { log ->
           val med = log.medicationId?.let { medMap[it] }
           add(
             TodayItem.MedItem(
@@ -266,12 +281,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           )
         }
 
-        // 依据 ScheduleDoseResolver 动态解析选中日期的应服计划（早于 startDate 或剂量为 0 时不展示）
-        core.schedules
-          .filter { it.enabled && !it.isDeleted && it.id !in coveredScheduleIds }
-          .forEach { schedule ->
-            val med = medMap[schedule.medicationId]?.takeIf { !it.isDeleted } ?: return@forEach
-            val resolvedDose = ScheduleDoseResolver.resolveDoseForDate(schedule, core.selectedDate) ?: return@forEach
+        unrecordedDosesForDate(core.selectedDate, dateLogs, activeSchedules)
+          .forEach { (schedule, resolvedDose) ->
+            val med = medMap.getValue(schedule.medicationId)
             val virtualLog =
               MedicationLogEntity(
                 id = 0L,
@@ -327,8 +339,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         schedules = core.schedules,
         lowStockCount = lowStockCount,
         selectedMedicationId = effectiveSelectedId,
-        isSampleDataActive = archive.sampleActive,
-        allLogs = core.allLogs,
+        stoppedMedications = stopped,
+        allLogs = core.allLogs.filter { it.status != MedStatus.DELETED },
         allVisits = archive.visits,
         allImages = archive.images,
         doctorOrders = archive.orders,
@@ -467,12 +479,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun softDeleteMedication(med: MedicationEntity) {
+  fun deleteSingleDayMedicationDose(item: TodayItem.MedItem, restoreStock: Boolean) {
     viewModelScope.launch {
-      val schedules = database.scheduleDao().getSchedulesByMedication(med.id)
-      repository.softDeleteMedication(med.id)
+      val log = item.log
+      repository.deleteSingleDayMedicationDose(
+        existingLogId = if (item.isVirtualUnrecorded) null else log.id,
+        scheduleId = log.scheduleId,
+        medicationId = log.medicationId,
+        medicationName = log.medicationNameSnapshot,
+        shortName = log.shortNameSnapshot,
+        spec = log.specSnapshot,
+        doseNote = log.doseNoteSnapshot,
+        doseAmount = log.doseAmount,
+        scheduledDate = log.scheduledDate,
+        scheduledTimeOfDay = log.scheduledTimeOfDay,
+        restoreStock = restoreStock,
+      )
+      ReminderScheduler.syncAll(app)
+      val message = if (restoreStock) "已删除本次服药记录并退回库存" else "已删除本次服药记录"
+      Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun stopMedicationPlan(medId: Long) {
+    viewModelScope.launch {
+      val schedules = database.scheduleDao().getSchedulesByMedication(medId)
+      repository.stopMedicationPlan(medId)
       schedules.forEach { cancelRemovedTaskAlarm(app, it.id, isCheckup = false) }
-      _snackbarMessage.value = "已停用 ${med.name}（历史服药记录已保留）"
+      ReminderScheduler.syncAll(app)
+      Toast.makeText(app, "已停用服药计划，历史打卡记录已保留", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun reactivateMedicationPlan(medId: Long) {
+    viewModelScope.launch {
+      repository.reactivateMedicationPlan(medId)
+      ReminderScheduler.syncAll(app)
+      Toast.makeText(app, "已重新启用服药计划和提醒", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun hardDeleteMedication(medId: Long, deleteHistoryLogs: Boolean) {
+    viewModelScope.launch {
+      val schedules = database.scheduleDao().getSchedulesByMedication(medId)
+      repository.hardDeleteMedication(medId, deleteHistoryLogs)
+      schedules.forEach { cancelRemovedTaskAlarm(app, it.id, isCheckup = false) }
+      ReminderScheduler.syncAll(app)
+      val message = if (deleteHistoryLogs) "已删除药品、计划和历史打卡记录" else "已删除药品和计划，历史打卡记录已保留"
+      Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
     }
   }
 
@@ -562,13 +616,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       _snackbarMessage.value =
         if (audioLocalPath != null) "已保存医嘱与本地录音「$title」"
         else "已保存医嘱与问诊记录「$title」"
-    }
-  }
-
-  fun deleteOneTimeLog(logId: Long) {
-    viewModelScope.launch {
-      repository.deleteMedicationLog(logId)
-      _snackbarMessage.value = "已删除临时服药记录"
     }
   }
 
@@ -779,22 +826,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun resetArchive(restoreSamples: Boolean, onBackupCreated: () -> Unit) {
-    viewModelScope.launch(Dispatchers.IO) {
-      try {
-        if (restoreSamples) SeedDataManager.restoreSampleArchive(app, database)
-        else SeedDataManager.clearAllData(app, database)
-      } catch (e: java.io.IOException) {
-        _snackbarMessage.value = "档案操作失败，请检查本地存储空间。${e.localizedMessage}"
-        return@launch
-      }
-      onBackupCreated()
-      ReminderScheduler.scheduleAllActiveReminders(app, database)
-      val action = if (restoreSamples) "已恢复示例档案" else "已清空档案"
-      _snackbarMessage.value = "$action，已自动创建本地备份"
-    }
-  }
-
   private data class CoreBundle(
     val allMeds: List<MedicationEntity>,
     val schedules: List<MedicationScheduleEntity>,
@@ -808,7 +839,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val images: List<MedicalImageEntity>,
     val orders: List<DoctorOrderEntity>,
     val checkups: List<CheckupRecordEntity>,
-    val sampleActive: Boolean,
   )
 
   private data class VitalsAndDict(

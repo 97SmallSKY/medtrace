@@ -329,7 +329,7 @@ fun TimelineScreen(
         }
 
         // Completely exclude PENDING logs from Timeline (pending stays strictly on 01 今日)
-        val completedLogs = uiState.allLogs.filter { it.status != MedStatus.PENDING }
+        val completedLogs = uiState.allLogs.filter { it.status != MedStatus.DELETED && it.status != MedStatus.PENDING }
         val groupedLogs =
           completedLogs.groupBy { log ->
             val medKey = log.medicationId?.toString() ?: log.medicationNameSnapshot
@@ -838,7 +838,7 @@ fun TimelineScreen(
   openedMedAgg?.let { agg ->
     val liveLogs =
       uiState.allLogs.filter {
-        it.status != MedStatus.PENDING &&
+        it.status != MedStatus.DELETED && it.status != MedStatus.PENDING &&
           it.scheduledDate == agg.dateIso &&
           (it.medicationId?.toString() ?: it.medicationNameSnapshot) == agg.medKey
       }

@@ -377,24 +377,28 @@ class V14InteractionTest {
     val date = "2027-01-01"
     val med = MedicationEntity(id = 3, name = "示例药", shortName = "药", specification = "5 mg", remainingCount = 6.0)
     val log = MedicationLogEntity(1, 10, med.id, med.name, med.shortName, med.specification, "饭后",
-      scheduledDate = date, scheduledTimeOfDay = "08:00", scheduledAt = 1)
+      scheduledDate = date, scheduledTimeOfDay = "08:00", scheduledAt = 1, status = MedStatus.TAKEN)
     val check = CheckupRecordEntity(2, title = "心内科复诊", hospital = "市医院", location = "一楼",
       scheduledDate = date, scheduledTime = "08:00", scheduledAt = 1, appointmentType = AppointmentType.FOLLOW_UP,
       hospitalAddress = "长街 1 号")
     val group = TodayTimeGroup("08:00", listOf(TodayItem.MedItem(log, 6.0, 2.0, "片"), TodayItem.CheckupItem(check)))
     val selected = androidx.compose.runtime.mutableStateOf(date)
-    var stopped = false
+    var deletedDose = 0L
     var deleted = 0L
     var editedPlan = false
     compose.setContent {
       TodayScreen(
         uiState = TodayUiState(todayIso = date, selectedDateIso = selected.value, groups = listOf(group),
           medications = listOf(med), allCheckups = listOf(check)),
-        config = AppConfig(), onEditMedication = { editedPlan = true }, onSoftDeleteMedication = { stopped = true },
-        onDeleteOneTimeLog = { fail() }, onUpdateCheckup = { fail() }, onDeleteCheckup = { deleted = it },
+        config = AppConfig(), onEditMedication = { editedPlan = true },
+        onDeleteSingleDayMedicationDose = { item, restore ->
+          deletedDose = item.log.id
+          assertFalse(restore)
+        },
+        onUpdateCheckup = { fail() }, onDeleteCheckup = { deleted = it },
         onSelectDate = {}, onGoToToday = {}, onOpenInventory = {}, onOpenQuickRecord = {},
         onToggleMed = { _, _ -> fail() }, onSaveMedStatus = { _, _, _, _, _ -> fail() },
-        onToggleCheckup = { fail() }, onConfirmGroupAll = { _, _ -> fail() }, onRestoreSampleData = {},
+        onToggleCheckup = { fail() }, onConfirmGroupAll = { _, _ -> fail() },
       )
     }
     val medicine = compose.onNodeWithText(med.name)
@@ -405,9 +409,12 @@ class V14InteractionTest {
     compose.onNodeWithText("取消").performClick()
     medicine.performTouchInput { swipeLeft() }
     compose.onNodeWithText("删除").performClick()
-    compose.runOnIdle { assertFalse(stopped) }
-    compose.onNodeWithText("确认停用").performClick()
-    compose.runOnIdle { assertTrue(stopped) }
+    compose.runOnIdle { assertEquals(0L, deletedDose) }
+    compose.onNodeWithText("删除本次服药记录？").assertExists()
+    compose.onNodeWithText("确认停用").assertDoesNotExist()
+    compose.onNodeWithText("同时退回本次已扣库存（+1 片）").assertIsOn().performClick().assertIsOff()
+    compose.onNodeWithText("确认删除").performClick()
+    compose.runOnIdle { assertEquals(1L, deletedDose) }
 
     val visit = compose.onNodeWithText(check.title)
     visit.performScrollTo().performClick()

@@ -132,6 +132,9 @@ fun AiConsultationScreen(
   val selectedSessionId by aiViewModel.selectedSessionId.collectAsStateWithLifecycle()
   val messages by aiViewModel.messages.collectAsStateWithLifecycle()
   val isSending by aiViewModel.isSending.collectAsStateWithLifecycle()
+  val suggestedQuestions by aiViewModel.suggestedQuestions.collectAsStateWithLifecycle()
+  val isLoadingSuggestions by aiViewModel.isLoadingSuggestions.collectAsStateWithLifecycle()
+  val suggestionsError by aiViewModel.suggestionsError.collectAsStateWithLifecycle()
   val errorMessage by aiViewModel.errorMessage.collectAsStateWithLifecycle()
   val showUnconfigured by aiViewModel.showUnconfiguredDialog.collectAsStateWithLifecycle()
 
@@ -179,15 +182,9 @@ fun AiConsultationScreen(
     templateField = TextFieldValue(text = updated, selection = TextRange(nextCursor))
   }
 
-  val quickPrompts =
-    remember {
-      listOf(
-        "综合分析近期用药依从性与血压/血糖变化",
-        "最近有哪些需要重点关注的复查指标？",
-        "漏服或推迟服药该如何科学调整？",
-        "帮我梳理下次复诊要问医生的 3 个问题",
-      )
-    }
+  LaunchedEffect(assembledContext) {
+    aiViewModel.resetSuggestions()
+  }
 
   Column(modifier = modifier.fillMaxSize().background(MedBg)) {
     // Header
@@ -388,16 +385,52 @@ fun AiConsultationScreen(
               ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                   Text(
-                    "基于你的时间线智能分析",
+                    "结合个人健康档案提问",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MedTextPrimary,
                   )
                   Text(
-                    "发送提问时会自动将模板中的 ${AppConfig.HEALTH_ARCHIVE_PLACEHOLDER} 实时替换为完整正序健康档案。点击下方快捷提问或直接输入：",
+                    "可以直接输入问题，也可以点击生成，将选定的档案发给自建 AI。点选建议后可修改，再手动发送。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MedTextSecondary,
                   )
-                  quickPrompts.forEach { prompt ->
+                  if (suggestedQuestions.isNotEmpty()) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                      Text("基于当前档案的建议提问", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                      TextButton(
+                        onClick = { aiViewModel.generateSuggestedQuestions(config, assembledContext) },
+                        enabled = !isLoadingSuggestions,
+                        modifier = Modifier.testTag("ai_refresh_suggestions_button"),
+                      ) { Text("换一批") }
+                    }
+                  } else if (!isLoadingSuggestions) {
+                    val hasRecords = assembledContext.eventCount > 0
+                    OutlinedButton(
+                      onClick = { aiViewModel.generateSuggestedQuestions(config, assembledContext) },
+                      enabled = hasRecords,
+                      modifier = Modifier.fillMaxWidth().testTag("ai_generate_suggestions_button"),
+                    ) { Text("根据我的档案生成建议提问") }
+                    if (!hasRecords) {
+                      Text(
+                        "当前时间范围暂无健康记录，添加用药或就诊记录后即可生成针对性提问",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MedTextSecondary,
+                      )
+                    }
+                  }
+                  if (isLoadingSuggestions) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MedPurple)
+                      Text("正在读取档案并生成建议提问…", style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
+                    }
+                  }
+                  suggestionsError?.let { error ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Text(error, color = MedRed, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                      TextButton(onClick = aiViewModel::dismissSuggestionsError) { Text("忽略", color = MedRed) }
+                    }
+                  }
+                  suggestedQuestions.forEach { prompt ->
                     Surface(
                       onClick = { inputText = prompt },
                       shape = RoundedCornerShape(12.dp),
@@ -564,7 +597,7 @@ fun AiConsultationScreen(
                 value = webQuestion,
                 onValueChange = { webQuestion = it },
                 label = { Text("本次补充提问（选填，将附在 Prompt 末尾）") },
-                placeholder = { Text("例如：最近血压偶尔偏高，是否需要复诊调药？") },
+                placeholder = { Text("例如：结合我最近的用药和就诊记录，有哪些需要注意的事项？") },
                 minLines = 2,
                 modifier = Modifier.fillMaxWidth().testTag("web_ai_question_input"),
               )

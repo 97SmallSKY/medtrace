@@ -19,16 +19,20 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +57,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -91,6 +96,7 @@ private enum class MedEditField(val title: String, val hint: String, val allowZe
 @Composable
 fun MedicationInventoryScreen(
   medications: List<MedicationEntity>,
+  stoppedMedications: List<MedicationEntity>,
   schedules: List<MedicationScheduleEntity>,
   selectedMedicationId: Long?,
   lowStockCount: Int,
@@ -100,7 +106,9 @@ fun MedicationInventoryScreen(
   onRestock: (MedicationEntity, Double, String?) -> Unit,
   onUpdateMedication: (MedicationEntity, String) -> Unit,
   onEditMedication: (MedicationEntity, Boolean) -> Unit,
-  onSoftDeleteMedication: (MedicationEntity) -> Unit,
+  onStopMedicationPlan: (Long) -> Unit,
+  onReactivateMedicationPlan: (Long) -> Unit,
+  onHardDeleteMedication: (Long, Boolean) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val primaryMed by
@@ -117,6 +125,8 @@ fun MedicationInventoryScreen(
   var editingField by remember { mutableStateOf<Pair<MedicationEntity, MedEditField>?>(null) }
   var restockTarget by remember { mutableStateOf<MedicationEntity?>(null) }
   var stopConfirmTarget by remember { mutableStateOf<MedicationEntity?>(null) }
+  var deleteConfirmTarget by remember { mutableStateOf<MedicationEntity?>(null) }
+  var showStopped by remember { mutableStateOf(false) }
 
   Column(modifier = modifier.fillMaxSize().background(MedBg).statusBarsPadding()) {
     Row(
@@ -223,6 +233,7 @@ fun MedicationInventoryScreen(
             },
             onRestockClick = { restockTarget = hero },
             onStopClick = { stopConfirmTarget = hero },
+            onDeleteClick = { deleteConfirmTarget = hero },
           )
         }
       }
@@ -261,6 +272,36 @@ fun MedicationInventoryScreen(
               )
             },
           )
+        }
+      }
+
+      if (stoppedMedications.isNotEmpty()) {
+        item(key = "stopped_header") {
+          Row(
+            modifier = Modifier.fillMaxWidth().clickable { showStopped = !showStopped }.padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("已停用药品 (${stoppedMedications.size})", style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
+            Icon(
+              if (showStopped) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+              contentDescription = if (showStopped) "收起" else "展开",
+            )
+          }
+        }
+        if (showStopped) {
+          items(stoppedMedications, key = { "stopped_${it.id}" }) { med ->
+            Surface(shape = RoundedCornerShape(16.dp), color = MedSurface, modifier = Modifier.fillMaxWidth()) {
+              Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(med.name, style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
+                Text(med.specification, style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                  TextButton(onClick = { onReactivateMedicationPlan(med.id) }) { Text("重新启用", color = MedGreenDark) }
+                  TextButton(onClick = { deleteConfirmTarget = med }) { Text("彻底删除", color = MedRed) }
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -312,10 +353,10 @@ fun MedicationInventoryScreen(
     AlertDialog(
       onDismissRequest = { stopConfirmTarget = null },
       containerColor = MedSurface,
-      title = { Text("停用药品「${med.shortName}」？") },
+      title = { Text("停用「${med.name}」的服药计划？") },
       text = {
         Text(
-          "停用后将不再出现在库存与今日提醒中，但历史服药打卡记录和依从性报告会完整保留（不会级联删除）。",
+          "停用后不再提醒服药，历史打卡记录完整保留，可随时在「已停用药品」中重新启用。",
           style = MaterialTheme.typography.bodyMedium,
           color = MedTextSecondary,
         )
@@ -328,13 +369,47 @@ fun MedicationInventoryScreen(
       confirmButton = {
         Button(
           onClick = {
-            onSoftDeleteMedication(med)
+            onStopMedicationPlan(med.id)
             stopConfirmTarget = null
           },
           colors = ButtonDefaults.buttonColors(containerColor = MedRed),
         ) {
           Text("确认停用")
         }
+      },
+    )
+  }
+
+  deleteConfirmTarget?.let { med ->
+    var deleteHistoryLogs by remember(med.id) { mutableStateOf(true) }
+    AlertDialog(
+      onDismissRequest = { deleteConfirmTarget = null },
+      containerColor = MedSurface,
+      title = { Text("彻底删除「${med.name}」？") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text("删除后该药品及其服药计划将无法恢复。")
+          Row(
+            modifier = Modifier
+              .toggleable(deleteHistoryLogs, role = Role.Checkbox) { deleteHistoryLogs = it }
+              .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Checkbox(checked = deleteHistoryLogs, onCheckedChange = null)
+            Spacer(Modifier.width(8.dp))
+            Text("同时删除该药品的历史服药打卡记录")
+          }
+        }
+      },
+      dismissButton = { TextButton(onClick = { deleteConfirmTarget = null }) { Text("取消") } },
+      confirmButton = {
+        Button(
+          onClick = {
+            onHardDeleteMedication(med.id, deleteHistoryLogs)
+            deleteConfirmTarget = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MedRed),
+        ) { Text("确认删除") }
       },
     )
   }
@@ -353,6 +428,7 @@ private fun FeaturedMedicationCard(
   onToggleReminder: (Boolean) -> Unit,
   onRestockClick: () -> Unit,
   onStopClick: () -> Unit,
+  onDeleteClick: () -> Unit,
 ) {
   val isLow = medication.remainingCount <= medication.lowStockThreshold
   val daysLeft =
@@ -540,13 +616,8 @@ private fun FeaturedMedicationCard(
       }
 
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        TextButton(onClick = onStopClick) {
-          Text(
-            text = "停用此药品（保留历史记录）",
-            style = MaterialTheme.typography.labelMedium,
-            color = MedTextSecondary,
-          )
-        }
+        TextButton(onClick = onStopClick) { Text("停用计划", color = MedTextSecondary) }
+        TextButton(onClick = onDeleteClick) { Text("删除药品", color = MedRed) }
       }
     }
   }

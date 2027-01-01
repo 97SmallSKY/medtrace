@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.PriorityHigh
-import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.AlertDialog
@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,8 +111,7 @@ fun TodayScreen(
   uiState: TodayUiState,
   config: AppConfig,
   onEditMedication: (MedicationEntity) -> Unit,
-  onSoftDeleteMedication: (MedicationEntity) -> Unit,
-  onDeleteOneTimeLog: (Long) -> Unit,
+  onDeleteSingleDayMedicationDose: (TodayItem.MedItem, Boolean) -> Unit,
   onUpdateCheckup: (CheckupRecordEntity) -> Unit,
   onDeleteCheckup: (Long) -> Unit,
   onSelectDate: (String) -> Unit,
@@ -122,7 +122,6 @@ fun TodayScreen(
   onSaveMedStatus: (TodayItem.MedItem, String, String?, String, Boolean) -> Unit,
   onToggleCheckup: (TodayItem.CheckupItem) -> Unit,
   onConfirmGroupAll: (TodayTimeGroup, Boolean) -> Unit,
-  onRestoreSampleData: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var statusDialogMed by remember { mutableStateOf<TodayItem.MedItem?>(null) }
@@ -181,6 +180,8 @@ fun TodayScreen(
               Spacer(modifier = Modifier.width(8.dp))
               Text(
                 text = "回到今天",
+                maxLines = 1,
+                softWrap = false,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MedRed,
                 modifier = Modifier.clickable(onClick = onGoToToday),
@@ -192,10 +193,7 @@ fun TodayScreen(
 
       if (uiState.groups.isEmpty()) {
         item(key = "empty", contentType = "empty") {
-          TodayEmptyCard(
-            onOpenQuickRecord = onOpenQuickRecord,
-            onRestoreSampleData = onRestoreSampleData,
-          )
+          TodayEmptyCard(onOpenQuickRecord)
         }
       } else {
         items(
@@ -286,32 +284,40 @@ fun TodayScreen(
   }
 
   pendingDelete?.let { item ->
-    val log = (item as? TodayItem.MedItem)?.log
-    val oneTime = log != null && log.scheduleId == null && log.id > 0L
-    val medication = uiState.medications.find { it.id == log?.medicationId }
-    val stopPlan = item is TodayItem.MedItem && !oneTime
+    val canRestore = item is TodayItem.MedItem && item.log.medicationId != null &&
+      (item.log.status == MedStatus.TAKEN || (item.log.status == MedStatus.DELAYED && item.log.actualTakenAt != null))
+    var restoreStock by remember(item.key) { mutableStateOf(canRestore) }
     AlertDialog(
       onDismissRequest = { pendingDelete = null },
-      title = { Text(if (stopPlan) "停用「${item.title}」？" else "删除「${item.title}」？") },
+      title = { Text(if (item is TodayItem.MedItem) "删除本次服药记录？" else "删除「${item.title}」？") },
       text = {
-        Text(when {
-          item is TodayItem.CheckupItem -> "删除就医计划后将取消提醒。"
-          oneTime -> "仅删除本次临时服药记录，库存不变。"
-          medication == null -> "服药计划已停用，历史打卡记录已保留。"
-          else -> "停用后不再提醒，历史已服打卡记录完整保留。"
-        })
+        when (item) {
+          is TodayItem.CheckupItem -> Text("删除就医计划后将取消提醒。")
+          is TodayItem.MedItem -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("仅删除「${item.log.shortNameSnapshot}」在 ${item.log.scheduledDate} ${item.log.scheduledTimeOfDay} 的这一次记录，不影响其他日期的服药计划。")
+            if (canRestore) {
+              Row(
+                modifier = Modifier
+                  .toggleable(restoreStock, role = Role.Checkbox) { restoreStock = it }
+                  .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Checkbox(checked = restoreStock, onCheckedChange = null)
+                Spacer(Modifier.width(8.dp))
+                Text("同时退回本次已扣库存（+${QuantityFormatter.format(item.log.doseAmount)} ${item.unit}）")
+              }
+            }
+          }
+        }
       },
       confirmButton = {
-        if (!stopPlan || medication != null) {
-          TextButton(onClick = {
-            when (item) {
-              is TodayItem.CheckupItem -> onDeleteCheckup(item.checkup.id)
-              is TodayItem.MedItem -> if (oneTime) onDeleteOneTimeLog(item.log.id)
-                else medication?.let(onSoftDeleteMedication)
-            }
-            pendingDelete = null
-          }) { Text(if (stopPlan) "确认停用" else "确认删除", color = MedRed) }
-        }
+        TextButton(onClick = {
+          when (item) {
+            is TodayItem.CheckupItem -> onDeleteCheckup(item.checkup.id)
+            is TodayItem.MedItem -> onDeleteSingleDayMedicationDose(item, restoreStock)
+          }
+          pendingDelete = null
+        }) { Text("确认删除", color = MedRed) }
       },
       dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
     )
@@ -369,6 +375,7 @@ private fun TodayHeader(
     ) {
       Text(
         text = if (isViewingToday) stringResource(R.string.nav_today) else dateLabel,
+        modifier = Modifier.weight(1f, fill = false),
         style =
           if (isViewingToday) MaterialTheme.typography.headlineLarge
           else MaterialTheme.typography.headlineMedium,
@@ -385,6 +392,8 @@ private fun TodayHeader(
         ) {
           Text(
             text = "回到今天",
+            maxLines = 1,
+            softWrap = false,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = MedRed,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -733,7 +742,6 @@ private fun TodayTaskRow(
 @Composable
 private fun TodayEmptyCard(
   onOpenQuickRecord: () -> Unit,
-  onRestoreSampleData: () -> Unit,
 ) {
   Surface(
     modifier = Modifier.fillMaxWidth(),
@@ -754,38 +762,21 @@ private fun TodayEmptyCard(
       }
       Text("当日暂无定时提醒", style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
       Text(
-        "点击右下角「+」一步直达录入服药计划或检查提醒，也可以恢复示例档案用于验收。",
+        "点击右下角「+」添加药品或就诊任务。",
         style = MaterialTheme.typography.bodySmall,
         color = MedTextSecondary,
       )
-      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(
-          onClick = onRestoreSampleData,
-          shape = RoundedCornerShape(20.dp),
-          color = MedSurfaceMuted,
-          border = BorderStroke(1.dp, MedDivider),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Icon(Icons.Rounded.Restore, contentDescription = null, tint = MedTextPrimary, modifier = Modifier.size(16.dp))
-            Text("恢复示例档案", style = MaterialTheme.typography.labelLarge, color = MedTextPrimary)
-          }
-        }
-        Surface(
-          onClick = onOpenQuickRecord,
-          shape = RoundedCornerShape(20.dp),
-          color = MedRed,
-        ) {
-          Text(
-            "立即录入",
-            style = MaterialTheme.typography.labelLarge,
-            color = MedSurface,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-          )
-        }
+      Surface(
+        onClick = onOpenQuickRecord,
+        shape = RoundedCornerShape(20.dp),
+        color = MedRed,
+      ) {
+        Text(
+          "立即录入",
+          style = MaterialTheme.typography.labelLarge,
+          color = MedSurface,
+          modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+        )
       }
     }
   }

@@ -14,6 +14,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.MedTraceApp
 import com.example.data.local.CheckupEnums
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
@@ -160,6 +161,8 @@ object ReminderScheduler {
     openNotificationSettings(context)
   }
 
+  suspend fun syncAll(app: MedTraceApp) = scheduleAllActiveReminders(app, app.container.database)
+
   /**
    * 同步全部常规用药提醒、最晚时间未服防漏响铃闹钟及待完成复查提醒。
    */
@@ -172,23 +175,11 @@ object ReminderScheduler {
       val checkups = db.checkupDao().observeAllCheckups().first()
       val now = System.currentTimeMillis()
       val todayIso = DateUtils.formatIsoDate(now)
-      val todayLogs = db.logDao().observeLogsByDate(todayIso).first()
-
-      // 当天已完成（已服/跳过/推迟）的 (scheduleId, date) 集合，用于防误响同步
-      val completedKeys =
-        todayLogs
-          .filter {
-            it.scheduleId != null &&
-              (it.status == MedStatus.TAKEN || it.status == MedStatus.SKIPPED || it.status == MedStatus.DELAYED)
-          }
-          .mapNotNull { log -> log.scheduleId?.let { it to log.scheduledDate } }
-          .toSet()
-
-      val dailyCountByMed =
-        schedules
-          .filter { it.enabled && !it.isDeleted }
-          .groupBy { it.medicationId }
-          .mapValues { it.value.size }
+      val handled = db.logDao().getHandledDosesFrom(todayIso)
+      val completedKeys = handled.map { it.scheduleId!! to it.scheduledDate }.toSet()
+      val deletedKeys = handled.filter { it.status == MedStatus.DELETED }
+        .map { it.scheduleId!! to it.scheduledDate }.toSet()
+      val dailyCountByMed = schedules.groupingBy { it.medicationId }.eachCount()
 
       var scheduledCount = 0
 
@@ -197,9 +188,12 @@ object ReminderScheduler {
         val reqCode = MED_REQUEST_CODE_BASE + (schedule.id.toInt() and 0x3FFF)
         val overdueReqCode = OVERDUE_REQUEST_CODE_BASE + (schedule.id.toInt() and 0x3FFF)
 
-        if (schedule.enabled && !schedule.isDeleted && med != null && med.reminderEnabled && med.isActive) {
+        if (med != null && med.reminderEnabled && med.isActive) {
+          if ((schedule.id to todayIso) in deletedKeys) {
+            cancelAlarm(context, alarmManager, SNOOZE_REQUEST_CODE_BASE + (schedule.id.toInt() and 0x3FFF))
+          }
           // 1. 常规到点通知提醒
-          val nextTrigger = ScheduleDoseResolver.findNextTriggerMillis(schedule, now)
+          val nextTrigger = ScheduleDoseResolver.findNextTriggerMillis(schedule, now, deletedKeys)
           if (nextTrigger != null) {
             val (triggerAt, resolvedDose) = nextTrigger
             val body =

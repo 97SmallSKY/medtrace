@@ -259,6 +259,8 @@ fun TodayCalendarCard(
           ) {
             Text(
               text = "回到今天",
+              maxLines = 1,
+              softWrap = false,
               style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
               color = MedRed,
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

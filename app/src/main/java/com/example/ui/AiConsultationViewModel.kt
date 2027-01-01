@@ -9,9 +9,11 @@ import com.example.data.local.AiConsultationEntity
 import com.example.data.local.AiMessageEntity
 import com.example.data.remote.AiChatClient
 import com.example.data.remote.ChatPayloadMessage
+import com.example.util.AiSuggestedQuestionsHelper
 import com.example.util.AssembledContext
 import com.example.util.TimelineContextBuilder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +59,14 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
   private val _showUnconfiguredDialog = MutableStateFlow(false)
   val showUnconfiguredDialog: StateFlow<Boolean> = _showUnconfiguredDialog.asStateFlow()
 
+  private val _suggestedQuestions = MutableStateFlow<List<String>>(emptyList())
+  val suggestedQuestions: StateFlow<List<String>> = _suggestedQuestions.asStateFlow()
+  private val _isLoadingSuggestions = MutableStateFlow(false)
+  val isLoadingSuggestions: StateFlow<Boolean> = _isLoadingSuggestions.asStateFlow()
+  private val _suggestionsError = MutableStateFlow<String?>(null)
+  val suggestionsError: StateFlow<String?> = _suggestionsError.asStateFlow()
+  private var suggestionsJob: Job? = null
+
   init {
     viewModelScope.launch {
       var configured = false
@@ -98,6 +108,46 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
 
   fun dismissUnconfiguredDialog() {
     _showUnconfiguredDialog.value = false
+  }
+
+  fun dismissSuggestionsError() {
+    _suggestionsError.value = null
+  }
+
+  fun resetSuggestions() {
+    suggestionsJob?.cancel()
+    _isLoadingSuggestions.value = false
+    _suggestedQuestions.value = emptyList()
+    dismissSuggestionsError()
+  }
+
+  fun generateSuggestedQuestions(config: AppConfig, assembledContext: AssembledContext) {
+    if (!config.isAiConfigured) {
+      _showUnconfiguredDialog.value = true
+      return
+    }
+    if (assembledContext.eventCount == 0 || assembledContext.markdown.isBlank()) {
+      _suggestionsError.value = "当前时间范围内暂无健康记录，请先添加用药、就诊或检查记录后再生成"
+      return
+    }
+    if (_isLoadingSuggestions.value) return
+    _isLoadingSuggestions.value = true
+    dismissSuggestionsError()
+    suggestionsJob = viewModelScope.launch {
+      AiChatClient.sendChat(config, AiSuggestedQuestionsHelper.buildSuggestionMessages(assembledContext))
+        .onSuccess { reply ->
+          val questions = AiSuggestedQuestionsHelper.parseSuggestedQuestions(reply)
+          if (questions.isEmpty()) {
+            _suggestionsError.value = "AI 未返回可用的建议提问，请重试"
+          } else {
+            _suggestedQuestions.value = questions
+          }
+        }
+        .onFailure {
+          _suggestionsError.value = "生成建议提问失败，请检查网络和 AI 接口配置后重试"
+        }
+      _isLoadingSuggestions.value = false
+    }
   }
 
   fun sendMessage(

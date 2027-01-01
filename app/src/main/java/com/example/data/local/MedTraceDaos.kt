@@ -12,6 +12,9 @@ interface MedicationDao {
   @Query("SELECT * FROM medications WHERE isDeleted = 0 ORDER BY (remainingCount - lowStockThreshold) ASC, id ASC")
   fun observeActiveMedications(): Flow<List<MedicationEntity>>
 
+  @Query("SELECT * FROM medications WHERE isDeleted = 1 ORDER BY updatedAt DESC, id DESC")
+  fun observeStoppedMedications(): Flow<List<MedicationEntity>>
+
   @Query("SELECT * FROM medications ORDER BY isDeleted ASC, id ASC")
   fun observeAllMedicationsIncludingDeleted(): Flow<List<MedicationEntity>>
 
@@ -33,13 +36,19 @@ interface MedicationDao {
   @Query("UPDATE medications SET isActive = 0, isDeleted = 1, reminderEnabled = 0, updatedAt = :now WHERE id = :id")
   suspend fun softDeleteMedication(id: Long, now: Long = System.currentTimeMillis())
 
+  @Query("UPDATE medications SET isActive = 1, isDeleted = 0, reminderEnabled = 1, updatedAt = :now WHERE id = :id")
+  suspend fun reactivateMedication(id: Long, now: Long = System.currentTimeMillis())
+
+  @Query("DELETE FROM medications WHERE id = :id")
+  suspend fun hardDeleteMedication(id: Long)
+
   @Query("DELETE FROM medications")
   suspend fun deleteAll()
 }
 
 @Dao
 interface MedicationScheduleDao {
-  @Query("SELECT * FROM medication_schedules WHERE isDeleted = 0 ORDER BY timeOfDay ASC")
+  @Query("SELECT * FROM medication_schedules WHERE isDeleted = 0 AND enabled = 1 ORDER BY timeOfDay ASC")
   fun observeActiveSchedules(): Flow<List<MedicationScheduleEntity>>
 
   @Query("SELECT * FROM medication_schedules WHERE id = :id LIMIT 1")
@@ -54,6 +63,21 @@ interface MedicationScheduleDao {
   @Query("UPDATE medication_schedules SET isDeleted = 1, enabled = 0 WHERE medicationId = :medicationId")
   suspend fun softDeleteByMedication(medicationId: Long)
 
+  @Query("UPDATE medication_schedules SET enabled = 0 WHERE medicationId = :medicationId AND isDeleted = 0")
+  suspend fun pauseByMedication(medicationId: Long)
+
+  @Query("UPDATE medication_schedules SET enabled = 1 WHERE medicationId = :medicationId AND isDeleted = 0")
+  suspend fun reactivateByMedication(medicationId: Long)
+
+  @Query("SELECT COUNT(*) FROM medication_schedules WHERE medicationId = :medicationId AND isDeleted = 0")
+  suspend fun countNonDeletedByMedication(medicationId: Long): Int
+
+  @Query("UPDATE medication_schedules SET isDeleted = 0, enabled = 1 WHERE medicationId = :medicationId")
+  suspend fun reviveDeletedByMedication(medicationId: Long)
+
+  @Query("DELETE FROM medication_schedules WHERE medicationId = :medicationId")
+  suspend fun hardDeleteByMedication(medicationId: Long)
+
   @Query("DELETE FROM medication_schedules")
   suspend fun deleteAll()
 }
@@ -62,6 +86,9 @@ interface MedicationScheduleDao {
 interface MedicationLogDao {
   @Query("DELETE FROM medication_logs WHERE id = :id AND scheduleId IS NULL")
   suspend fun deleteById(id: Long)
+
+  @Query("SELECT * FROM medication_logs WHERE scheduledDate >= :today AND scheduleId IS NOT NULL AND status IN ('TAKEN', 'SKIPPED', 'DELAYED', 'DELETED')")
+  suspend fun getHandledDosesFrom(today: String): List<MedicationLogEntity>
 
   @Query("SELECT * FROM medication_logs WHERE scheduledDate BETWEEN :startDate AND :endDate ORDER BY scheduledDate ASC, scheduledTimeOfDay ASC")
   fun observeLogsBetween(startDate: String, endDate: String): Flow<List<MedicationLogEntity>>
@@ -89,6 +116,9 @@ interface MedicationLogDao {
 
   @Query("DELETE FROM medication_logs WHERE medicationId = :medicationId AND scheduledDate = :date AND status = 'PENDING'")
   suspend fun deletePendingLogsForMedicationOnDate(medicationId: Long, date: String)
+
+  @Query("DELETE FROM medication_logs WHERE medicationId = :medicationId")
+  suspend fun deleteByMedicationId(medicationId: Long)
 
   @Query("DELETE FROM medication_logs")
   suspend fun deleteAll()

@@ -104,7 +104,8 @@ object TimelineContextBuilder {
     // 4. Completed medication logs (exclude PENDING) aggregated by (date, med)
     if (ContextCategory.MED in includedCategories) {
       uiState.allLogs
-        .filter { it.status != MedStatus.PENDING && (startIso == null || it.scheduledDate >= startIso) }
+        .filter { it.status != MedStatus.DELETED && it.status != MedStatus.PENDING &&
+          (startIso == null || it.scheduledDate >= startIso) }
         .groupBy { it.scheduledDate to (it.medicationId?.toString() ?: it.medicationNameSnapshot) }
         .forEach { (pair, logs) ->
           val (dateIso, _) = pair

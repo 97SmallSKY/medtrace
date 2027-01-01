@@ -34,12 +34,10 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DataObject
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -81,7 +79,6 @@ import com.example.reminder.ReminderScheduler
 import com.example.ui.SettingsUiState
 import com.example.ui.SettingsViewModel
 import com.example.ui.TestBadgeState
-import com.example.ui.TodayUiState
 import com.example.ui.UpdateUiState
 import com.example.ui.theme.MedAmberDark
 import com.example.ui.theme.MedAmberSoft
@@ -102,11 +99,8 @@ import com.example.ui.theme.MedTextTertiary
 
 @Composable
 fun ProfileSettingsScreen(
-  todayState: TodayUiState,
   settingsState: SettingsUiState,
   settingsViewModel: SettingsViewModel,
-  onClearSampleData: () -> Unit,
-  onRestoreSampleData: () -> Unit,
   onShowMessage: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -706,70 +700,6 @@ fun ProfileSettingsScreen(
           onCheck = { settingsViewModel.checkForUpdates() },
           onOpenDialog = { showUpdateDialog = true },
         )
-      }
-    }
-
-    // 6. 本地示例健康档案（保留一键清空/恢复入口）
-    item(key = "sample_data_card", contentType = "card") {
-      Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = MedSurface,
-        shadowElevation = 2.dp,
-      ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
-              Text("本地示例健康档案", style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
-              Text(
-                "已内置 ${todayState.drugCatalog.size} 种常见药品词库（清空档案仍保留）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MedTextSecondary,
-              )
-            }
-            Surface(
-              shape = CircleShape,
-              color = if (todayState.isSampleDataActive) MedGreenSoft else MedRedSoft,
-            ) {
-              Text(
-                text = if (todayState.isSampleDataActive) "已加载" else "未启用示例",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = if (todayState.isSampleDataActive) MedGreenDark else MedRed,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              )
-            }
-          }
-
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Surface(
-              onClick = onClearSampleData,
-              shape = RoundedCornerShape(14.dp),
-              color = MedSurface,
-              border = BorderStroke(1.dp, MedDivider),
-              modifier = Modifier.weight(1f).height(48.dp).testTag("profile_clear_sample_button"),
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MedRed, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("一键清空档案", style = MaterialTheme.typography.labelLarge, color = MedRed)
-              }
-            }
-            Button(
-              onClick = onRestoreSampleData,
-              shape = RoundedCornerShape(14.dp),
-              colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),
-              modifier = Modifier.weight(1f).height(48.dp).testTag("profile_restore_sample_button"),
-            ) {
-              Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("恢复示例档案", style = MaterialTheme.typography.labelLarge)
-            }
-          }
-        }
       }
     }
   }

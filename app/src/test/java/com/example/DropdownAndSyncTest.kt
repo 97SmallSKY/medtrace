@@ -59,7 +59,7 @@ class DropdownAndSyncTest {
       SeedDataManager.seedIfFirstLaunch(context, db)
       assertEquals(listOf(realMedication.copy(id = id)), db.medicationDao().observeAllMedicationsIncludingDeleted().first())
       assertTrue(db.visitDao().observeAllVisits().first().isEmpty())
-      assertFalse(SeedDataManager.observeIsSampleActive(context).first())
+      assertTrue(db.drugCatalogDao().count() >= 170)
     } finally { db.close() }
   }
 

@@ -12,6 +12,7 @@ object MedStatus {
   const val DELAYED = "DELAYED"
   const val SKIPPED = "SKIPPED"
   const val MISSED = "MISSED"
+  const val DELETED = "DELETED"
 }
 
 object CheckupStatus {

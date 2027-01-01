@@ -34,7 +34,7 @@ class MedTraceApp : Application() {
       try {
         SeedDataManager.seedIfFirstLaunch(applicationContext, container.database)
       } catch (e: Exception) {
-        DiagnosticLogger.error(LogTag.DB, "首次启动初始化示例数据库失败", throwable = e)
+        DiagnosticLogger.error(LogTag.DB, "初始化药品检索词库失败", throwable = e)
       }
       try {
         val scheduled = ReminderScheduler.scheduleAllActiveReminders(applicationContext, container.database)

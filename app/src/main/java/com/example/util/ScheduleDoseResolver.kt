@@ -348,9 +348,19 @@ object ScheduleDoseResolver {
     }
   }
 
+  // 每跳过一次已处理的剂量，还要能找到下一个周期的服药日。
+  private fun reminderLookAheadDays(
+    schedule: MedicationScheduleEntity,
+    completedDateKeys: Set<Pair<Long, String>>,
+  ): Int {
+    val cycleDays = if (schedule.scheduleMode == ScheduleMode.CYCLE_VARIABLE) CycleUnit.lengthOf(schedule.cycleUnit) else 1
+    return cycleDays * (1 + completedDateKeys.count { it.first == schedule.id })
+  }
+
   fun findNextTriggerMillis(
     schedule: MedicationScheduleEntity,
     nowMillis: Long,
+    completedDateKeys: Set<Pair<Long, String>> = emptySet(),
   ): Pair<Long, Double>? {
     if (!schedule.enabled || schedule.isDeleted || schedule.courseType == CourseType.ONE_TIME) return null
     val todayIso = DateUtils.formatIsoDate(nowMillis)
@@ -360,12 +370,7 @@ object ScheduleDoseResolver {
     val startScanIso =
       if (schedule.startDate.isNotBlank() && schedule.startDate > todayIso) schedule.startDate
       else todayIso
-    val maxLookAhead =
-      if (schedule.scheduleMode == ScheduleMode.CYCLE_VARIABLE) {
-        CycleUnit.lengthOf(schedule.cycleUnit) + 2
-      } else {
-        7
-      }
+    val maxLookAhead = reminderLookAheadDays(schedule, completedDateKeys)
     for (step in 0..maxLookAhead) {
       val candidateIso = addDaysIso(startScanIso, step)
       if (schedule.courseType == CourseType.SHORT_TERM &&
@@ -374,6 +379,7 @@ object ScheduleDoseResolver {
       ) {
         break
       }
+      if ((schedule.id to candidateIso) in completedDateKeys) continue
       val dose = resolveDoseForDate(schedule, candidateIso) ?: continue
       val triggerAt = DateUtils.epochForIsoAndTime(candidateIso, schedule.timeOfDay)
       if (triggerAt > nowMillis) {
@@ -384,7 +390,7 @@ object ScheduleDoseResolver {
   }
 
   /**
-   * 查找从 nowMillis 起的下一次「最晚未服响铃」触发信息；自动跳过今天已完成（已服/跳过/推迟）的记录。
+   * 查找从 nowMillis 起的下一次「最晚未服响铃」触发信息；跳过已处理的日期。
    */
   fun findNextOverdueTriggerMillis(
     schedule: MedicationScheduleEntity,
@@ -401,12 +407,7 @@ object ScheduleDoseResolver {
     val startScanIso =
       if (schedule.startDate.isNotBlank() && schedule.startDate > todayIso) schedule.startDate
       else todayIso
-    val maxLookAhead =
-      if (schedule.scheduleMode == ScheduleMode.CYCLE_VARIABLE) {
-        CycleUnit.lengthOf(schedule.cycleUnit) + 2
-      } else {
-        7
-      }
+    val maxLookAhead = reminderLookAheadDays(schedule, completedDateKeys)
     val (overdueTime, carryDays) =
       computeOverdueTimeOfDay(
         reminderTime = schedule.timeOfDay,

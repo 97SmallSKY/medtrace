@@ -1,7 +1,5 @@
 package com.example.reminder
 
-import android.app.Notification
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -15,9 +13,7 @@ import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import com.example.R
 import com.example.data.logging.DiagnosticLogger
 import com.example.data.logging.LogTag
 import java.io.IOException
@@ -38,11 +34,12 @@ class MedicationAlarmService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val scheduleId = intent?.getLongExtra(ReminderScheduler.EXTRA_ID, 0L) ?: 0L
-    val isTestAlarm = intent?.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false) == true
+    if (intent == null) return START_NOT_STICKY
+    val scheduleId = intent.getLongExtra(ReminderScheduler.EXTRA_ID, 0L)
+    val isTestAlarm = intent.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false)
     val request = RingingAlarm(scheduleId, isTestAlarm)
     val current = activeAlarm
-    if (intent?.action == ACTION_STOP_ALARM) {
+    if (intent.action == ACTION_STOP_ALARM) {
       when (current) {
         null -> stopSelf(startId)
         request -> stopRingingAndSelf()
@@ -64,21 +61,11 @@ class MedicationAlarmService : Service() {
 
     val fullScreenIntent = Intent(this, MedicationAlarmActivity::class.java).apply {
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-      if (intent != null) putExtras(intent)
+      putExtras(intent)
     }
-    val fullScreenPending =
-      PendingIntent.getActivity(
-        this,
-        NOTIFICATION_ID,
-        fullScreenIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-
-    val medName = intent?.getStringExtra(ReminderScheduler.EXTRA_MED_NAME).orEmpty()
-    val doseText = intent?.getStringExtra(ReminderScheduler.EXTRA_DOSE_TEXT).orEmpty()
-    val timeOfDay = intent?.getStringExtra(ReminderScheduler.EXTRA_TIME_OF_DAY).orEmpty()
-    val isSnooze = intent?.getBooleanExtra(ReminderScheduler.EXTRA_IS_SNOOZE, false) == true
-    val notification = buildAlarmNotification(medName, doseText, timeOfDay, isSnooze, isTestAlarm, fullScreenPending)
+    val notification = ReminderScheduler.buildAlarmNotification(
+      this, ReminderScheduler.CHANNEL_ID_OVERDUE_ALARM, NOTIFICATION_ID, fullScreenIntent,
+    )
     try {
       ServiceCompat.startForeground(
         this, NOTIFICATION_ID, notification,
@@ -86,11 +73,12 @@ class MedicationAlarmService : Service() {
       )
     } catch (e: RuntimeException) {
       DiagnosticLogger.error(LogTag.NOTIFY, "startForeground $detail result=FAILED", errorDetail = e.reminderErrorDetail())
-      ReminderScheduler.postAlarmFallback(this, scheduleId, isTestAlarm)
-      stopRingingAndSelf()
+      ReminderScheduler.postAlarmFallback(this, intent)
+      stopSelf()
       return START_NOT_STICKY
     }
 
+    ReminderScheduler.cancelAlarmFallbackNotification(this)
     activeAlarm = request
     stopAudioAndVibration()
     playAlarm(scheduleId, isTestAlarm)
@@ -102,34 +90,6 @@ class MedicationAlarmService : Service() {
     }
 
     return START_NOT_STICKY
-  }
-
-  private fun buildAlarmNotification(
-    medName: String,
-    doseText: String,
-    timeOfDay: String,
-    isSnooze: Boolean,
-    isTestAlarm: Boolean,
-    fullScreenPending: PendingIntent,
-  ): Notification {
-    val title = when {
-      isTestAlarm -> "测试超时响铃"
-      isSnooze -> "推迟续响 · 请尽快服药：$medName"
-      else -> "已到最晚服药时间：$medName"
-    }
-    val content = if (isTestAlarm) "点此关闭测试响铃" else "原定 $timeOfDay · $doseText（点此处理以关闭响铃）"
-    return NotificationCompat.Builder(this, ReminderScheduler.CHANNEL_ID_OVERDUE_ALARM)
-      .setSmallIcon(R.drawable.ic_notification_medtrace)
-      .setContentTitle(title)
-      .setContentText(content)
-      .setPriority(NotificationCompat.PRIORITY_MAX)
-      .setCategory(NotificationCompat.CATEGORY_ALARM)
-      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-      .setOngoing(true)
-      .setAutoCancel(false)
-      .setContentIntent(fullScreenPending)
-      .setFullScreenIntent(fullScreenPending, true)
-      .build()
   }
 
   private fun playAlarm(scheduleId: Long, isTestAlarm: Boolean, startIndex: Int = 0) {
@@ -167,7 +127,12 @@ class MedicationAlarmService : Service() {
       player?.release()
     }
     DiagnosticLogger.error(LogTag.NOTIFY, "audio scheduleId=$scheduleId isTestAlarm=$isTestAlarm result=ALL_FAILED")
-    ReminderScheduler.postAlarmFallback(this, scheduleId, isTestAlarm)
+    // 服务已在前台，播放器失败时只发普通通知，避免全屏页再次启动同一个服务。
+    ReminderScheduler.postNotification(
+      this, "ALARM_FALLBACK", scheduleId,
+      if (isTestAlarm) "测试响铃失败" else "已超时未服",
+      if (isTestAlarm) "请检查闹钟音量和后台运行设置" else "未能持续响铃，请打开应用查看服药计划",
+    )
   }
 
   private fun startVibration() {
@@ -209,6 +174,7 @@ class MedicationAlarmService : Service() {
   }
 
   private fun stopRingingAndSelf() {
+    ReminderScheduler.cancelAlarmFallbackNotification(this)
     activeAlarm = null
     stopAudioAndVibration()
     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

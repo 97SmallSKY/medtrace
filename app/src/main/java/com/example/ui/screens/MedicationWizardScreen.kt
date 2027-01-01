@@ -219,7 +219,11 @@ fun SavedPlanReminderDialog(health: ReminderHealthStatus, onDismiss: () -> Unit)
     onDismissRequest = onDismiss,
     title = { Text("计划已保存，提醒还需要设置") },
     text = {
-      Text("请开启「${health.missingCoreItems.joinToString("」、「")}」，否则提醒可能延迟或看不到。")
+      val missing = health.missingSavePromptItems.joinToString("」、「")
+      val reason = if (!health.ignoringBatteryOptimizations) {
+        "后台运行受限时，锁屏后提醒可能延迟，持续响铃也可能被系统拦截。"
+      } else "否则提醒可能延迟或看不到。"
+      Text("请开启「$missing」。$reason")
     },
     confirmButton = {
       Column {
@@ -234,6 +238,12 @@ fun SavedPlanReminderDialog(health: ReminderHealthStatus, onDismiss: () -> Unit)
             onDismiss()
             ReminderScheduler.openExactAlarmSettings(context)
           }) { Text("开启精确闹钟") }
+        }
+        if (!health.ignoringBatteryOptimizations) {
+          TextButton(onClick = {
+            onDismiss()
+            ReminderScheduler.openBatteryOptimizationSettings(context)
+          }) { Text("开启后台不受限制") }
         }
       }
     },

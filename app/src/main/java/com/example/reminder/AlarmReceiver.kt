@@ -42,7 +42,7 @@ class AlarmReceiver : BroadcastReceiver() {
         DiagnosticLogger.info(LogTag.NOTIFY, "startService type=$type id=$id result=REQUESTED")
       } catch (e: RuntimeException) {
         DiagnosticLogger.error(LogTag.NOTIFY, "startService type=$type id=$id result=FAILED", errorDetail = e.reminderErrorDetail())
-        ReminderScheduler.postAlarmFallback(appCtx, id, isTest)
+        ReminderScheduler.postAlarmFallback(appCtx, serviceIntent)
       }
     }
 

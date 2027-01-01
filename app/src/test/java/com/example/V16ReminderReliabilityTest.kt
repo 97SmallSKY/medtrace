@@ -3,16 +3,22 @@ package com.example
 import android.Manifest
 import android.app.AlarmManager
 import android.app.Application
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.os.Looper
+import android.provider.Settings
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -30,6 +36,7 @@ import com.example.data.local.OverdueMode
 import com.example.data.local.replacedScheduleIds
 import com.example.data.logging.DiagnosticLogger
 import com.example.reminder.AlarmReceiver
+import com.example.reminder.MedicationAlarmActivity
 import com.example.reminder.MedicationAlarmService
 import com.example.reminder.ReminderHealthStatus
 import com.example.reminder.ReminderScheduler
@@ -171,6 +178,42 @@ class V16ReminderAndroidTest {
   private val alarms = shadowOf(app.getSystemService(AlarmManager::class.java)!!)
   private val plan = MedicationScheduleEntity(id = 7, medicationId = 3, timeOfDay = "13:00")
 
+  @Test fun batteryRequestTargetsThisPackageAndFallsBackOnlyWhenUnavailable() {
+    ReminderScheduler.openBatteryOptimizationSettings(app)
+    val request = shadowOf(app).nextStartedActivity
+    assertEquals(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, request.action)
+    assertEquals("package:${app.packageName}", request.dataString)
+    assertNull(shadowOf(app).nextStartedActivity)
+
+    val attempts = mutableListOf<String?>()
+    val unavailable = object : ContextWrapper(app) {
+      override fun startActivity(intent: Intent) {
+        attempts.add(intent.action)
+        when (intent.action) {
+          Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS -> throw ActivityNotFoundException()
+          Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS -> throw SecurityException()
+        }
+      }
+    }
+    ReminderScheduler.openBatteryOptimizationSettings(unavailable)
+    assertEquals(listOf(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+      Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, Settings.ACTION_APPLICATION_DETAILS_SETTINGS), attempts)
+  }
+
+  @Test fun batteryRestrictionPromptsAfterSaveButLeavesNotificationsAvailable() {
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    ReminderScheduler.createNotificationChannel(app)
+    ShadowAlarmManager.setCanScheduleExactAlarms(true)
+    val health = ReminderScheduler.getReminderHealth(app)
+    assertFalse(health.ignoringBatteryOptimizations)
+    assertEquals(listOf("后台不受限制"), health.missingSavePromptItems)
+    assertTrue(health.copy(ignoringBatteryOptimizations = true).missingSavePromptItems.isEmpty())
+    assertTrue(health.missingNotificationItems().isEmpty())
+    assertTrue(ReminderScheduler.sendTestNotificationNow(app).success)
+    assertEquals(ReminderScheduler.CHANNEL_ID, notifications.allNotifications.single().channelId)
+  }
+
   @Test fun disabledAndDeletedSchedulesSkipAllThreeMedicationBroadcasts() = runBlocking {
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     notifications.setNotificationsEnabled(true)
@@ -234,17 +277,43 @@ class V16ReminderAndroidTest {
         app.sendBroadcast(Intent(action).setPackage(app.packageName)
           .putExtra(ReminderScheduler.EXTRA_TYPE, type)
           .putExtra(ReminderScheduler.EXTRA_ID, plan.id)
+          .putExtra(ReminderScheduler.EXTRA_MED_NAME, "示例药品")
+          .putExtra(ReminderScheduler.EXTRA_SPEC, "256 mg")
+          .putExtra(ReminderScheduler.EXTRA_DOSE_TEXT, "1.5 片")
+          .putExtra(ReminderScheduler.EXTRA_DOSE_AMOUNT, 1.5)
+          .putExtra(ReminderScheduler.EXTRA_MEAL_NOTE, "饭后")
+          .putExtra(ReminderScheduler.EXTRA_TIME_OF_DAY, plan.timeOfDay)
+          .putExtra(ReminderScheduler.EXTRA_SCHEDULED_DATE, today)
+          .putExtra(ReminderScheduler.EXTRA_OVERDUE_TIME, "14:30")
           .putExtra(ReminderScheduler.EXTRA_EXPECTED_TRIGGER_AT, scheduledAt))
         shadowOf(Looper.getMainLooper()).idle()
         shadowOf(shadowOf(receiver).originalPendingResult).future.get(5, TimeUnit.SECONDS)
       }
       deliver(ReminderScheduler.TYPE_MEDICATION_OVERDUE)
-      assertEquals(ReminderScheduler.CHANNEL_ID, notifications.allNotifications.single().channelId)
+      val fallback = notifications.allNotifications.single()
+      assertEquals(ReminderScheduler.CHANNEL_ID_OVERDUE_FALLBACK, fallback.channelId)
+      assertEquals("已到最晚服药时间：示例药品", fallback.extras.getString(Notification.EXTRA_TITLE))
+      val open = shadowOf(fallback.fullScreenIntent).savedIntent
+      assertEquals(ComponentName(app, MedicationAlarmActivity::class.java), open.component)
+      assertTrue(open.getBooleanExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN, false))
+      assertEquals(plan.id, open.getLongExtra(ReminderScheduler.EXTRA_ID, 0L))
+      assertEquals("示例药品", open.getStringExtra(ReminderScheduler.EXTRA_MED_NAME))
+      assertEquals("256 mg", open.getStringExtra(ReminderScheduler.EXTRA_SPEC))
+      assertEquals("1.5 片", open.getStringExtra(ReminderScheduler.EXTRA_DOSE_TEXT))
+      assertEquals(1.5, open.getDoubleExtra(ReminderScheduler.EXTRA_DOSE_AMOUNT, 0.0), 0.0)
+      assertEquals("饭后", open.getStringExtra(ReminderScheduler.EXTRA_MEAL_NOTE))
+      assertEquals(plan.timeOfDay, open.getStringExtra(ReminderScheduler.EXTRA_TIME_OF_DAY))
+      assertEquals(today, open.getStringExtra(ReminderScheduler.EXTRA_SCHEDULED_DATE))
+      assertEquals("14:30", open.getStringExtra(ReminderScheduler.EXTRA_OVERDUE_TIME))
+      assertFalse(open.getBooleanExtra(ReminderScheduler.EXTRA_IS_SNOOZE, true))
+      assertFalse(open.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, true))
       assertEquals(2, alarms.scheduledAlarms.size)
       assertTrue(alarms.scheduledAlarms.all { it.triggerAtMs > System.currentTimeMillis() })
       val entries = DiagnosticLogger.getPendingEntries()
       assertTrue(entries.any { it.message.startsWith("startService type=MEDICATION_OVERDUE id=7 result=FAILED") &&
         it.error.orEmpty().contains("SecurityException") })
+      assertTrue(entries.any { it.message.startsWith("notify type=ALARM_FALLBACK id=7 isTest=false fullScreenAllowed=") &&
+        it.message.endsWith("channel=${ReminderScheduler.CHANNEL_ID_OVERDUE_FALLBACK} result=POSTED") })
       assertFalse(entries.any { "${it.message} ${it.error}".contains("示例药品") || "${it.message} ${it.error}".contains("256 mg") })
 
       app.getSystemService(NotificationManager::class.java)!!.cancelAll()
@@ -376,6 +445,79 @@ class V16ReminderAndroidTest {
     }
   }
 
+  @Test fun failedForegroundPromotionKeepsFullScreenNotificationAfterServiceStops() {
+    ReminderScheduler.createNotificationChannel(app)
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    val service = Robolectric.buildService(MedicationAlarmService::class.java).create()
+    try {
+      shadowOf(service.get()).setThrowInStartForeground(ForegroundServiceStartNotAllowedException("blocked"))
+      service.get().onStartCommand(Intent(MedicationAlarmService.ACTION_START_ALARM)
+        .putExtra(ReminderScheduler.EXTRA_ID, plan.id)
+        .putExtra(ReminderScheduler.EXTRA_SCHEDULED_DATE, "2027-01-01"), 0, 1)
+      assertTrue(shadowOf(service.get()).isStoppedBySelf)
+    } finally {
+      service.destroy()
+    }
+    val fallback = notifications.getNotification(ReminderScheduler.ALARM_FALLBACK_NOTIFICATION_ID)
+    val open = shadowOf(fallback.fullScreenIntent).savedIntent
+    assertTrue(open.getBooleanExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN, false))
+    assertEquals(plan.id, open.getLongExtra(ReminderScheduler.EXTRA_ID, 0L))
+    assertEquals("2027-01-01", open.getStringExtra(ReminderScheduler.EXTRA_SCHEDULED_DATE))
+  }
+
+  @Test fun fallbackRelaysOncePerIntentAndStaysUntilServiceTakesOver() {
+    ReminderScheduler.createNotificationChannel(app)
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    val source = Intent().putExtra(ReminderScheduler.EXTRA_ID, plan.id)
+      .putExtra(ReminderScheduler.EXTRA_IS_SNOOZE, true)
+      .putExtra(ReminderScheduler.EXTRA_MED_NAME, "示例药品")
+      .putExtra(ReminderScheduler.EXTRA_DOSE_AMOUNT, 1.5)
+      .putExtra(ReminderScheduler.EXTRA_SCHEDULED_DATE, "2027-01-01")
+    ReminderScheduler.postAlarmFallback(app, source)
+    val fallback = notifications.allNotifications.single()
+    assertEquals("推迟续响 · 请尽快服药：示例药品", fallback.extras.getString(Notification.EXTRA_TITLE))
+    val open = Intent(shadowOf(fallback.fullScreenIntent).savedIntent)
+    shadowOf(app.getSystemService(KeyguardManager::class.java)!!).setKeyguardLocked(true)
+    val activity = Robolectric.buildActivity(MedicationAlarmActivity::class.java, open).create()
+    assertFalse(activity.get().intent.hasExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN))
+    assertNull(shadowOf(app).nextStartedService)
+    activity.start().resume().visible()
+    ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo() }
+    val service = Robolectric.buildService(MedicationAlarmService::class.java).create()
+    try {
+      val request = shadowOf(app).nextStartedService
+      assertEquals(ComponentName(app, MedicationAlarmService::class.java), request.component)
+      assertEquals(MedicationAlarmService.ACTION_START_ALARM, request.action)
+      assertEquals(plan.id, request.getLongExtra(ReminderScheduler.EXTRA_ID, 0L))
+      assertEquals(1.5, request.getDoubleExtra(ReminderScheduler.EXTRA_DOSE_AMOUNT, 0.0), 0.0)
+      assertEquals("2027-01-01", request.getStringExtra(ReminderScheduler.EXTRA_SCHEDULED_DATE))
+      assertTrue(request.getBooleanExtra(ReminderScheduler.EXTRA_IS_SNOOZE, false))
+      assertFalse(request.hasExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN))
+      activity.pause().resume()
+      activity.newIntent(activity.get().intent)
+      assertNull(shadowOf(app).nextStartedService)
+      assertEquals(fallback, notifications.getNotification(ReminderScheduler.ALARM_FALLBACK_NOTIFICATION_ID))
+      service.get().onStartCommand(request, 0, 1)
+      assertNull(notifications.getNotification(ReminderScheduler.ALARM_FALLBACK_NOTIFICATION_ID))
+      val foreground = shadowOf(service.get()).lastForegroundNotification
+      assertEquals(ReminderScheduler.CHANNEL_ID_OVERDUE_ALARM, foreground.channelId)
+      activity.newIntent(shadowOf(foreground.fullScreenIntent).savedIntent)
+      assertNull(shadowOf(app).nextStartedService)
+
+      val next = Intent(open).putExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN, true)
+        .putExtra(ReminderScheduler.EXTRA_ID, 8L)
+      activity.newIntent(next)
+      assertEquals(8L, shadowOf(app).nextStartedService.getLongExtra(ReminderScheduler.EXTRA_ID, 0L))
+      activity.newIntent(next)
+      assertNull(shadowOf(app).nextStartedService)
+    } finally {
+      service.destroy()
+      activity.pause().stop().destroy()
+    }
+  }
+
   @Test fun failedAudioPostsRegularNotificationAndClosingTheTestStopsTheService() {
     ReminderScheduler.createNotificationChannel(app)
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -439,7 +581,7 @@ class V16ReminderAndroidTest {
     assertTrue(blockedNotification.message.contains("用药与复查提醒"))
   }
 
-  @Test fun separateTestAlarmFallsBackToRegularChannelWhenServiceIsBlocked() {
+  @Test fun separateTestAlarmUsesAudibleFullScreenFallbackWhenServiceIsBlocked() {
     ReminderScheduler.createNotificationChannel(app)
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     notifications.setNotificationsEnabled(true)
@@ -453,11 +595,41 @@ class V16ReminderAndroidTest {
       override fun getApplicationContext(): Context = this
       override fun startForegroundService(service: Intent): ComponentName {
         assertTrue(service.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false))
-        throw SecurityException("service blocked")
+        throw ForegroundServiceStartNotAllowedException("service blocked")
       }
     }
     AlarmReceiver().onReceive(blocked, pending.savedIntent)
+    val manager = app.getSystemService(NotificationManager::class.java)!!
+    val fallback = notifications.allNotifications.single()
+    assertEquals(ReminderScheduler.CHANNEL_ID_OVERDUE_FALLBACK, fallback.channelId)
+    val channel = manager.getNotificationChannel(fallback.channelId)
+    assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+    assertEquals(Notification.VISIBILITY_PUBLIC, channel.lockscreenVisibility)
+    assertTrue(channel.shouldVibrate())
+    assertTrue(channel.canBypassDnd())
+    assertEquals(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), channel.sound)
+    assertEquals(AudioAttributes.USAGE_ALARM, channel.audioAttributes.usage)
+    assertEquals(AudioAttributes.CONTENT_TYPE_SONIFICATION, channel.audioAttributes.contentType)
+    assertEquals(Notification.CATEGORY_ALARM, fallback.category)
+    assertEquals(Notification.VISIBILITY_PUBLIC, fallback.visibility)
+    assertTrue(fallback.flags and Notification.FLAG_ONGOING_EVENT != 0)
+    assertEquals(0, fallback.flags and Notification.FLAG_AUTO_CANCEL)
+    assertEquals("测试超时响铃", fallback.extras.getString(Notification.EXTRA_TITLE))
+    assertEquals(fallback.contentIntent, fallback.fullScreenIntent)
+    val open = shadowOf(fallback.fullScreenIntent).savedIntent
+    assertEquals(ComponentName(app, MedicationAlarmActivity::class.java), open.component)
+    val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+    assertEquals(flags, open.flags and flags)
+    assertTrue(open.getBooleanExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN, false))
+    assertTrue(open.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false))
+    assertEquals(alarm.triggerAtMs, open.getLongExtra(ReminderScheduler.EXTRA_EXPECTED_TRIGGER_AT, 0L))
+    manager.deleteNotificationChannel(ReminderScheduler.CHANNEL_ID_OVERDUE_FALLBACK)
+    AlarmReceiver().onReceive(blocked, pending.savedIntent)
     assertEquals(ReminderScheduler.CHANNEL_ID, notifications.allNotifications.single().channelId)
+    manager.cancelAll()
+    manager.deleteNotificationChannel(ReminderScheduler.CHANNEL_ID)
+    AlarmReceiver().onReceive(blocked, pending.savedIntent)
+    assertTrue(notifications.allNotifications.isEmpty())
   }
 }
 
@@ -474,8 +646,43 @@ class V16ReminderUiTest {
     compose.onNodeWithText("计划已保存，提醒还需要设置").assertExists()
     compose.onNodeWithText("打开通知设置").assertExists()
     compose.onNodeWithText("开启精确闹钟").assertExists()
+    compose.onNodeWithText("开启后台不受限制").assertExists()
     compose.onNodeWithText("稍后处理").performClick()
     compose.onNodeWithText("计划已保存，提醒还需要设置").assertDoesNotExist()
+  }
+
+  @Test fun batteryOnlyPromptExplainsLockScreenAndOpensTheSystemRequest() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val health = ReminderHealthStatus(
+      notificationPermissionGranted = true, notificationsEnabled = true, regularChannelEnabled = true,
+      overdueChannelEnabled = true, canScheduleExactAlarms = true, ignoringBatteryOptimizations = false,
+    )
+    compose.setContent { SavedPlanReminderDialog(health) {} }
+    compose.onNodeWithText("打开通知设置").assertDoesNotExist()
+    compose.onNodeWithText("开启精确闹钟").assertDoesNotExist()
+    compose.onNodeWithText("锁屏后提醒可能延迟", substring = true).assertExists()
+    compose.onNodeWithText("开启后台不受限制").performClick()
+    assertEquals(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, shadowOf(app).nextStartedActivity.action)
+  }
+
+  @Test fun closingTestBeforeServiceTakesOverClearsFallbackImmediately() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val notifications = shadowOf(app.getSystemService(NotificationManager::class.java)!!)
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    ReminderScheduler.createNotificationChannel(app)
+    ReminderScheduler.postAlarmFallback(app, Intent().putExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, true))
+    val open = shadowOf(notifications.allNotifications.single().fullScreenIntent).savedIntent
+    shadowOf(app.getSystemService(KeyguardManager::class.java)!!).setKeyguardLocked(true)
+    val activity = Robolectric.buildActivity(MedicationAlarmActivity::class.java, Intent(open)).setup()
+    try {
+      assertTrue(shadowOf(app).nextStartedService.getBooleanExtra(ReminderScheduler.EXTRA_IS_TEST_ALARM, false))
+      compose.onNodeWithText("关闭测试响铃").performClick()
+      assertNull(notifications.getNotification(ReminderScheduler.ALARM_FALLBACK_NOTIFICATION_ID))
+      assertEquals(MedicationAlarmService.ACTION_STOP_ALARM, shadowOf(app).nextStartedService.action)
+    } finally {
+      activity.pause().stop().destroy()
+    }
   }
 
   @Test fun bannerOnlyAppearsForTodayAndOpensTheDose() {

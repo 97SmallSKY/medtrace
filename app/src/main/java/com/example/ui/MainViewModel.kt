@@ -381,7 +381,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private suspend fun syncSavedPlan(reminderEnabled: Boolean) {
     if (reminderEnabled) {
       val health = ReminderScheduler.getReminderHealth(app)
-      _reminderPrompt.value = health.takeUnless { it.isCoreReminderReady }
+      _reminderPrompt.value = health.takeIf { it.missingSavePromptItems.isNotEmpty() }
     }
     ReminderScheduler.scheduleAllActiveReminders(app, database)
   }

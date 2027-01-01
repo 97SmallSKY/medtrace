@@ -11,6 +11,8 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -59,6 +61,10 @@ data class ReminderHealthStatus(
     if (!canScheduleExactAlarms) add("精确闹钟")
   }
   val isCoreReminderReady get() = isNotificationReady && canScheduleExactAlarms
+  val missingSavePromptItems get() = buildList {
+    addAll(missingCoreItems)
+    if (!ignoringBatteryOptimizations) add("后台不受限制")
+  }
 }
 
 data class ReminderSyncResult(
@@ -116,6 +122,9 @@ object ReminderScheduler {
 
   const val CHANNEL_ID = "medtrace_reminders"
   const val CHANNEL_ID_OVERDUE_ALARM = "medtrace_overdue_alarm"
+  const val CHANNEL_ID_OVERDUE_FALLBACK = "medtrace_overdue_fallback"
+  const val ALARM_FALLBACK_NOTIFICATION_ID = 99_002
+  const val EXTRA_START_SERVICE_ON_OPEN = "extra_start_service_on_open"
 
   const val EXTRA_EXPECTED_TRIGGER_AT = "extra_expected_trigger_at"
   const val EXTRA_IS_TEST_ALARM = "extra_is_test_alarm"
@@ -194,6 +203,23 @@ object ReminderScheduler {
             enableVibration(false)
           }
       manager.createNotificationChannel(alarmChannel)
+
+      val fallbackChannel = NotificationChannel(
+        CHANNEL_ID_OVERDUE_FALLBACK, "超时响铃兜底闹钟", NotificationManager.IMPORTANCE_HIGH,
+      ).apply {
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        setBypassDnd(true)
+        enableVibration(true)
+        setSound(
+          RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+          AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build(),
+        )
+      }
+      manager.createNotificationChannel(fallbackChannel)
     }
   }
 
@@ -205,16 +231,17 @@ object ReminderScheduler {
   fun hasNotificationPermission(context: Context): Boolean =
     notificationGranted(context) && context.getSystemService(NotificationManager::class.java)!!.areNotificationsEnabled()
 
+  private fun NotificationManager.channelEnabled(id: String) =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+      (getNotificationChannel(id)?.importance ?: NotificationManager.IMPORTANCE_NONE) != NotificationManager.IMPORTANCE_NONE
+
   fun getReminderHealth(context: Context): ReminderHealthStatus {
     val manager = context.getSystemService(NotificationManager::class.java)!!
-    fun enabled(id: String) = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-      (manager.getNotificationChannel(id)?.importance ?: NotificationManager.IMPORTANCE_NONE) !=
-        NotificationManager.IMPORTANCE_NONE
     return ReminderHealthStatus(
       notificationPermissionGranted = notificationGranted(context),
       notificationsEnabled = manager.areNotificationsEnabled(),
-      regularChannelEnabled = enabled(CHANNEL_ID),
-      overdueChannelEnabled = enabled(CHANNEL_ID_OVERDUE_ALARM),
+      regularChannelEnabled = manager.channelEnabled(CHANNEL_ID),
+      overdueChannelEnabled = manager.channelEnabled(CHANNEL_ID_OVERDUE_ALARM),
       canScheduleExactAlarms = canScheduleExactAlarms(context),
       canUseFullScreenIntent = canUseFullScreenIntent(context),
       ignoringBatteryOptimizations = context.getSystemService(PowerManager::class.java)!!
@@ -247,20 +274,26 @@ object ReminderScheduler {
     )
   }
 
-  private fun openSettings(context: Context, intent: Intent) {
+  private fun openSettings(context: Context, intent: Intent, fallback: () -> Unit = { openAppDetailsSettings(context) }) {
     try {
       context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (e: ActivityNotFoundException) {
       DiagnosticLogger.warn(LogTag.NOTIFY, "settings action=${intent.action}", errorDetail = e.reminderErrorDetail())
-      openAppDetailsSettings(context)
+      fallback()
     } catch (e: SecurityException) {
       DiagnosticLogger.warn(LogTag.NOTIFY, "settings action=${intent.action}", errorDetail = e.reminderErrorDetail())
-      openAppDetailsSettings(context)
+      fallback()
     }
   }
 
-  fun openBatteryOptimizationSettings(context: Context) =
-    openSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+  fun openBatteryOptimizationSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+      openSettings(context, request) {
+        openSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+      }
+    } else openAppDetailsSettings(context)
+  }
 
   fun openNotificationSettings(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -569,12 +602,79 @@ object ReminderScheduler {
     }
   }
 
-  internal fun postAlarmFallback(context: Context, id: Long, isTestAlarm: Boolean) =
-    postNotification(
-      context, "ALARM_FALLBACK", id,
-      if (isTestAlarm) "测试响铃失败" else "已超时未服",
-      if (isTestAlarm) "请检查闹钟音量和后台运行设置" else "未能持续响铃，请打开应用查看服药计划",
+  internal fun buildAlarmNotification(
+    context: Context,
+    channelId: String,
+    notificationId: Int,
+    fullScreenIntent: Intent,
+  ): Notification {
+    val fullScreenPending = PendingIntent.getActivity(
+      context, notificationId, fullScreenIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+    val medName = fullScreenIntent.getStringExtra(EXTRA_MED_NAME).orEmpty()
+    val doseText = fullScreenIntent.getStringExtra(EXTRA_DOSE_TEXT).orEmpty()
+    val timeOfDay = fullScreenIntent.getStringExtra(EXTRA_TIME_OF_DAY).orEmpty()
+    val isSnooze = fullScreenIntent.getBooleanExtra(EXTRA_IS_SNOOZE, false)
+    val isTestAlarm = fullScreenIntent.getBooleanExtra(EXTRA_IS_TEST_ALARM, false)
+    val title = when {
+      isTestAlarm -> "测试超时响铃"
+      isSnooze -> "推迟续响 · 请尽快服药：$medName"
+      else -> "已到最晚服药时间：$medName"
+    }
+    val content = if (isTestAlarm) "点此关闭测试响铃" else "原定 $timeOfDay · $doseText（点此处理以关闭响铃）"
+    return NotificationCompat.Builder(context, channelId)
+      .setSmallIcon(R.drawable.ic_notification_medtrace)
+      .setContentTitle(title)
+      .setContentText(content)
+      .setPriority(NotificationCompat.PRIORITY_MAX)
+      .setCategory(NotificationCompat.CATEGORY_ALARM)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setOngoing(true)
+      .apply {
+        if (notificationId == ALARM_FALLBACK_NOTIFICATION_ID) {
+          // 接力失败后更新原通知，避免重复弹出全屏页。
+          setOnlyAlertOnce(true)
+          if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+          }
+        }
+      }
+      .setAutoCancel(false)
+      .setContentIntent(fullScreenPending)
+      .setFullScreenIntent(fullScreenPending, true)
+      .build()
+  }
+
+  @SuppressLint("MissingPermission")
+  internal fun postAlarmFallback(context: Context, sourceIntent: Intent) {
+    val manager = context.getSystemService(NotificationManager::class.java)!!
+    val fallbackEnabled = manager.channelEnabled(CHANNEL_ID_OVERDUE_FALLBACK)
+    val channel = if (fallbackEnabled) CHANNEL_ID_OVERDUE_FALLBACK else CHANNEL_ID
+    val id = sourceIntent.getLongExtra(EXTRA_ID, 0L)
+    val isTest = sourceIntent.getBooleanExtra(EXTRA_IS_TEST_ALARM, false)
+    val detail = "notify type=ALARM_FALLBACK id=$id isTest=$isTest fullScreenAllowed=${canUseFullScreenIntent(context)} channel=$channel"
+    if (!hasNotificationPermission(context) || (!fallbackEnabled && !manager.channelEnabled(CHANNEL_ID))) {
+      DiagnosticLogger.warn(LogTag.NOTIFY, "$detail result=BLOCKED")
+      return
+    }
+
+    val fullScreenIntent = Intent(context, MedicationAlarmActivity::class.java)
+      .putExtras(sourceIntent)
+      .putExtra(EXTRA_START_SERVICE_ON_OPEN, true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    val notification = buildAlarmNotification(context, channel, ALARM_FALLBACK_NOTIFICATION_ID, fullScreenIntent)
+    try {
+      manager.notify(ALARM_FALLBACK_NOTIFICATION_ID, notification)
+      DiagnosticLogger.info(LogTag.NOTIFY, "$detail result=POSTED")
+    } catch (e: RuntimeException) {
+      DiagnosticLogger.warn(LogTag.NOTIFY, "$detail result=BLOCKED", errorDetail = e.reminderErrorDetail())
+    }
+  }
+
+  fun cancelAlarmFallbackNotification(context: Context) {
+    context.getSystemService(NotificationManager::class.java)!!.cancel(ALARM_FALLBACK_NOTIFICATION_ID)
+  }
 
   fun sendTestNotificationNow(context: Context): TestReminderOutcome =
     postNotification(context, "TEST_NOTIFICATION", 0L, "测试通知", "看到这条通知，说明常规提醒可以显示。")

@@ -59,7 +59,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import com.example.MedTraceApp
 import com.example.data.logging.DiagnosticLogger
 import com.example.data.logging.LogTag
@@ -92,6 +94,7 @@ class MedicationAlarmActivity : ComponentActivity() {
     configureLockScreenWindow()
     enableEdgeToEdge()
     extractExtras(intent)
+    relayStartService(intent)
     DiagnosticLogger.info(LogTag.NOTIFY, "alarmActivity created scheduleId=$scheduleId isTestAlarm=$isTestAlarm")
     renderAlarmUi()
   }
@@ -105,7 +108,32 @@ class MedicationAlarmActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     extractExtras(intent)
+    relayStartService(intent)
     renderAlarmUi()
+  }
+
+  private fun relayStartService(intent: Intent) {
+    if (!intent.getBooleanExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN, false)) return
+    intent.removeExtra(ReminderScheduler.EXTRA_START_SERVICE_ON_OPEN)
+    val serviceIntent = Intent(this, MedicationAlarmService::class.java)
+      .setAction(MedicationAlarmService.ACTION_START_ALARM)
+      .putExtras(intent)
+    val detail = "alarmActivity relayStartService scheduleId=$scheduleId isTestAlarm=$isTestAlarm"
+    lifecycleScope.launch {
+      lifecycle.withResumed {
+        try {
+          checkNotNull(ContextCompat.startForegroundService(this@MedicationAlarmActivity, serviceIntent))
+          DiagnosticLogger.info(LogTag.NOTIFY, "$detail result=REQUESTED")
+        } catch (e: RuntimeException) {
+          DiagnosticLogger.error(LogTag.NOTIFY, "$detail result=FAILED", errorDetail = e.reminderErrorDetail())
+        }
+      }
+    }
+  }
+
+  private fun stopAlarm() {
+    ReminderScheduler.cancelAlarmFallbackNotification(this)
+    MedicationAlarmService.stopAlarm(this, scheduleId, isTestAlarm)
   }
 
   private fun configureLockScreenWindow() {
@@ -156,7 +184,7 @@ class MedicationAlarmActivity : ComponentActivity() {
             Text("测试超时响铃正常", color = Color.White, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(32.dp))
             Button(onClick = {
-              MedicationAlarmService.stopAlarm(this@MedicationAlarmActivity, 0L, isTestAlarm = true)
+              stopAlarm()
               finish()
             }) { Text("关闭测试响铃") }
           }
@@ -175,7 +203,7 @@ class MedicationAlarmActivity : ComponentActivity() {
           onTaken = {
             if (processing) return@MedicationAlarmScreen
             processing = true
-            MedicationAlarmService.stopAlarm(this, scheduleId)
+            stopAlarm()
             lifecycleScope.launch {
               try {
                 val app = application as MedTraceApp
@@ -192,7 +220,7 @@ class MedicationAlarmActivity : ComponentActivity() {
           onSnooze15 = {
             if (processing) return@MedicationAlarmScreen
             processing = true
-            MedicationAlarmService.stopAlarm(this, scheduleId)
+            stopAlarm()
             lifecycleScope.launch {
               try {
                 val app = application as MedTraceApp
@@ -219,7 +247,7 @@ class MedicationAlarmActivity : ComponentActivity() {
           onDismissOnly = {
             if (processing) return@MedicationAlarmScreen
             processing = true
-            MedicationAlarmService.stopAlarm(this, scheduleId)
+            stopAlarm()
             finish()
           },
         )

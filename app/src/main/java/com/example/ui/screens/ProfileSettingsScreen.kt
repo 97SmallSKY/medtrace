@@ -646,11 +646,17 @@ fun ProfileSettingsScreen(
         SettingsStatusRow(
           label = "后台电池优化",
           isPositive = health.ignoringBatteryOptimizations,
-          positiveText = "已豁免",
+          positiveText = "不受限制",
           negativeText = "去设置",
           onClick = { ReminderScheduler.openBatteryOptimizationSettings(context) },
           testTag = "settings_battery_row",
         )
+        if (!health.ignoringBatteryOptimizations) {
+          Text(
+            "点「去设置」一键允许不受限制；若进入系统电池页，请点击「允许后台使用」文字进入二级页选择「不受限制」",
+            style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
+          )
+        }
         HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
         val sync = settingsState.reminderSync
         SettingsValueRow(
@@ -665,7 +671,7 @@ fun ProfileSettingsScreen(
           color = if (!health.canScheduleExactAlarms || (sync?.inexactCount ?: 0) > 0) MedAmberDark else MedTextSecondary,
         )
         Text(
-          "OPPO / ColorOS 手机请在应用信息里开启「应用自启动」，再到耗电管理选择「完全允许后台行为」。",
+          "若锁屏仍被拦截，请在应用信息里开启「应用自启动」，并在「应用的电池使用情况」中点击「允许后台使用」文字选择「不受限制」。",
           style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
         )
         OutlinedButton(onClick = { ReminderScheduler.openAppDetailsSettings(context) }, modifier = Modifier.fillMaxWidth()) {

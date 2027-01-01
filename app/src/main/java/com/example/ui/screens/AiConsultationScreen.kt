@@ -71,7 +71,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -164,7 +163,7 @@ fun AiConsultationScreen(
   val errorMessage by aiViewModel.errorMessage.collectAsStateWithLifecycle()
   val showUnconfigured by aiViewModel.showUnconfiguredDialog.collectAsStateWithLifecycle()
 
-  var inputText by remember { mutableStateOf("") }
+  var inputText by aiViewModel::draftQuestion
   var webQuestion by remember { mutableStateOf("") }
   var includedCategories by remember { mutableStateOf(ContextCategory.entries.toSet()) }
   var showArchiveDetailDialog by remember { mutableStateOf(false) }
@@ -551,11 +550,12 @@ fun AiConsultationScreen(
           config = config,
           question = inputText,
           onQuestionChange = { inputText = it },
+          attachments = aiViewModel.draftAttachments,
           templatesButton = templatesButton,
           isSending = isSending,
           onShowMessage = onShowMessage,
-          onSend = { attachments ->
-            aiViewModel.sendMessage(inputText, config, assembledContext, templateField.text, contextDaysLimit, attachments)
+          onSend = {
+            aiViewModel.sendMessage(config, assembledContext, templateField.text, contextDaysLimit)
           },
         )
       }
@@ -1145,14 +1145,14 @@ private fun ServerInputBar(
   config: AppConfig,
   question: String,
   onQuestionChange: (String) -> Unit,
+  attachments: MutableList<ChatMediaAttachment>,
   templatesButton: @Composable () -> Unit,
   isSending: Boolean,
   onShowMessage: (String) -> Unit,
-  onSend: (List<ChatMediaAttachment>) -> Boolean,
+  onSend: () -> Unit,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val attachments = remember { mutableStateListOf<ChatMediaAttachment>() }
   var preparing by remember { mutableStateOf(false) }
   val recorder = remember { AudioNoteRecorder(context) }
   var recording by remember { mutableStateOf(false) }
@@ -1215,7 +1215,6 @@ private fun ServerInputBar(
     onDispose {
       lifecycle.removeObserver(observer)
       if (recording) recorder.cancelAndDelete()
-      attachments.forEach { File(it.localPath).delete() }
     }
   }
 
@@ -1254,6 +1253,7 @@ private fun ServerInputBar(
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           items(attachments, key = { it.localPath }) { attachment ->
             Surface(
+              enabled = !isSending,
               onClick = {
                 attachments.remove(attachment)
                 File(attachment.localPath).delete()
@@ -1279,12 +1279,7 @@ private fun ServerInputBar(
         val canSend = question.isNotBlank() && !isSending && !recording && !preparing
         Surface(
           enabled = canSend,
-          onClick = {
-            if (onSend(attachments.toList())) {
-              attachments.clear()
-              onQuestionChange("")
-            }
-          },
+          onClick = onSend,
           shape = CircleShape,
           color = if (canSend) MedRed else MedDivider,
           modifier = Modifier.size(48.dp).testTag("ai_send_button"),

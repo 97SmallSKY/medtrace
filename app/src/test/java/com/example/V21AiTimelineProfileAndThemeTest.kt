@@ -2,6 +2,7 @@ package com.example
 
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.MediaRecorder
 import android.util.Base64
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.*
@@ -17,6 +18,8 @@ import com.example.ui.screens.*
 import com.example.ui.theme.*
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.ConnectException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -24,8 +27,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.ShadowMediaRecorder
 import org.robolectric.shadows.util.DataSource
 
 @RunWith(RobolectricTestRunner::class)
@@ -33,6 +40,69 @@ import org.robolectric.shadows.util.DataSource
 class V21AiTimelineProfileAndThemeTest {
   @get:Rule val compose = createComposeRule()
   private val app get() = ApplicationProvider.getApplicationContext<MedTraceApp>()
+
+  @Implements(MediaRecorder::class)
+  class RecordingStub : ShadowMediaRecorder() {
+    @Implementation
+    override fun start() {
+      super.start()
+      File(outputPath).writeText("sample audio")
+    }
+  }
+
+  @Config(qualifiers = "w420dp-h880dp", shadows = [RecordingStub::class])
+  @Test fun failedChatKeepsRecordingAndQuestionForRetry() {
+    shadowOf(app).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+    val config = AppConfig(aiBaseUrl = "https://example.org", aiBearerToken = "test",
+      aiModel = "demo", aiSupportsAudio = true)
+    val requests = mutableListOf<List<ChatPayloadMessage>>()
+    val retry = CompletableDeferred<Result<String>>()
+    val model = AiConsultationViewModel(app) { _, messages ->
+      requests.add(messages)
+      if (requests.size == 1) Result.failure(ConnectException("断网")) else retry.await()
+    }
+    model.setMode(AiConsultMode.SERVER_AI)
+    compose.setContent {
+      AiConsultationScreen(TodayUiState(), config, model, 30, "近 30 天", null,
+        { _, _ -> }, {}, {}, {}, { _, _, _ -> }, {}, {})
+    }
+    compose.onNodeWithContentDescription("开始录音").performClick()
+    compose.onNodeWithContentDescription("停止录音").performClick()
+    val chip = compose.onNodeWithText("录音 ", substring = true)
+    chip.assertExists()
+    val input = compose.onNodeWithTag("ai_chat_input")
+    input.performTextInput("请听录音")
+    val send = compose.onNodeWithTag("ai_send_button")
+    send.performClick()
+    compose.waitUntil(5000) { model.errorMessage.value == "断网" }
+    val recording = requests.single().single { it.role == "user" }.attachments.single()
+    assertEquals(ChatMediaType.AUDIO, recording.type)
+    val audio = File(recording.localPath)
+    assertTrue("断网后应保留录音文件", audio.exists())
+    assertEquals("sample audio", audio.readText())
+    input.assertTextContains("请听录音")
+    chip.assertExists()
+
+    send.assertIsEnabled().performClick()
+    send.assertIsNotEnabled()
+    chip.assertExists()
+    input.assertTextContains("请听录音")
+    assertEquals(2, requests.size)
+    assertEquals(requests.first(), requests.last())
+    assertTrue(audio.exists())
+
+    retry.complete(Result.success("已收到"))
+    compose.waitUntil(5000) {
+      shadowOf(android.os.Looper.getMainLooper()).idle()
+      !model.isSending.value && model.messages.value.size == 2
+    }
+    assertEquals(listOf("请听录音", "已收到"), model.messages.value.map { it.contentMarkdown })
+    assertFalse(audio.exists())
+    chip.assertDoesNotExist()
+    input.assertTextContains("")
+    send.assertIsNotEnabled()
+    model.viewModelScope.cancel()
+  }
 
   @Config(qualifiers = "w420dp-h880dp")
   @Test fun timelineOpensLatestVisitAndOnlyShowsLocatorOnDemand() {

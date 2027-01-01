@@ -1,6 +1,10 @@
 package com.example.ui
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MedTraceApp
@@ -30,7 +34,10 @@ enum class AiConsultMode(val label: String) {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class AiConsultationViewModel(application: Application) : AndroidViewModel(application) {
+class AiConsultationViewModel @JvmOverloads constructor(
+  application: Application,
+  private val sendChat: suspend (AppConfig, List<ChatPayloadMessage>) -> Result<String> = AiChatClient::sendChat,
+) : AndroidViewModel(application) {
   private val app = application as MedTraceApp
   private val repository = app.container.repository
 
@@ -50,6 +57,13 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
         if (id == null) flowOf(emptyList()) else repository.observeAiMessages(id)
       }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+  var draftQuestion by mutableStateOf("")
+  val draftAttachments = mutableStateListOf<ChatMediaAttachment>()
+
+  override fun onCleared() {
+    draftAttachments.forEach { File(it.localPath).delete() }
+  }
 
   private val _isSending = MutableStateFlow(false)
   val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
@@ -146,29 +160,42 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
   }
 
   fun sendMessage(
-    question: String,
     config: AppConfig,
     assembledContext: AssembledContext,
     promptTemplate: String,
     daysLimit: Int?,
-    attachments: List<ChatMediaAttachment> = emptyList(),
-  ): Boolean {
+  ) {
+    val question = draftQuestion
     val cleanQ = question.trim()
-    if (cleanQ.isEmpty() || _isSending.value) return false
+    if (cleanQ.isEmpty() || _isSending.value) return
     if (!config.isAiConfigured) {
       _showUnconfiguredDialog.value = true
-      return false
+      return
     }
 
+    val attachments = draftAttachments.toList()
     val history = messages.value.takeLast(12)
+    val existingId = _selectedSessionId.value
     _errorMessage.value = null
     _isSending.value = true
 
     viewModelScope.launch {
       try {
         val now = System.currentTimeMillis()
-        val existingId = _selectedSessionId.value
-        val isFirstTurn = existingId == null
+        val systemPrompt = TimelineContextBuilder.renderPrompt(promptTemplate, assembledContext)
+        val payload = mutableListOf(ChatPayloadMessage("system", systemPrompt))
+        history.forEach { msg ->
+          val apiRole = if (msg.role == "ASSISTANT") "assistant" else "user"
+          payload.add(ChatPayloadMessage(apiRole, msg.contentMarkdown))
+        }
+        payload.add(ChatPayloadMessage("user", cleanQ, attachments))
+
+        val reply = sendChat(config, payload).getOrElse { err ->
+          _errorMessage.value = err.message ?: "请求 AI 接口失败，请检查地址与 Token"
+          return@launch
+        }
+
+        // 收到回复后再保存本轮问答，避免重试时把失败的问题带进历史。
         val sessionId =
           existingId
             ?: repository.createAiSession(
@@ -179,46 +206,23 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
               modelName = config.aiModel,
             ).also { _selectedSessionId.value = it }
 
-        // Save user message with context snapshot on first turn
         repository.insertAiMessage(
           sessionId = sessionId,
           role = "USER",
           contentMarkdown = cleanQ,
-          injectedContextSnapshot = if (isFirstTurn) assembledContext.markdown else "",
+          injectedContextSnapshot = if (existingId == null) assembledContext.markdown else "",
         )
-
-        // Build payload with dynamically rendered prompt template ({{个人健康档案}} -> full archive)
-        val systemPrompt = TimelineContextBuilder.renderPrompt(promptTemplate, assembledContext)
-        val payload = mutableListOf<ChatPayloadMessage>()
-        payload.add(
-          ChatPayloadMessage(
-            role = "system",
-            content = systemPrompt,
-          )
+        repository.insertAiMessage(
+          sessionId = sessionId,
+          role = "ASSISTANT",
+          contentMarkdown = reply,
         )
-
-        history.forEach { msg ->
-          val apiRole = if (msg.role == "ASSISTANT") "assistant" else "user"
-          payload.add(ChatPayloadMessage(apiRole, msg.contentMarkdown))
-        }
-        payload.add(ChatPayloadMessage("user", cleanQ, attachments))
-
-        AiChatClient.sendChat(config, payload)
-          .onSuccess { reply ->
-            repository.insertAiMessage(
-              sessionId = sessionId,
-              role = "ASSISTANT",
-              contentMarkdown = reply,
-            )
-          }
-          .onFailure { err ->
-            _errorMessage.value = err.message ?: "请求 AI 接口失败，请检查地址与 Token"
-          }
+        if (draftQuestion == question) draftQuestion = ""
+        draftAttachments.removeAll(attachments)
+        attachments.forEach { File(it.localPath).delete() }
       } finally {
         _isSending.value = false
-        attachments.forEach { File(it.localPath).delete() }
       }
     }
-    return true
   }
 }

@@ -9,6 +9,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -24,6 +26,7 @@ import com.example.data.local.MedicationLogEntity
 import com.example.data.local.MedicationScheduleEntity
 import com.example.data.local.OverdueMode
 import com.example.data.local.replacedScheduleIds
+import com.example.data.logging.DiagnosticLogger
 import com.example.reminder.AlarmReceiver
 import com.example.reminder.ReminderHealthStatus
 import com.example.reminder.ReminderScheduler
@@ -35,6 +38,7 @@ import com.example.ui.TodayItem
 import com.example.ui.TodayUiState
 import com.example.ui.screens.SavedPlanReminderDialog
 import com.example.ui.screens.TodayScreen
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,6 +163,41 @@ class V16ReminderAndroidTest {
   private val notifications = shadowOf(app.getSystemService(NotificationManager::class.java)!!)
   private val alarms = shadowOf(app.getSystemService(AlarmManager::class.java)!!)
   private val plan = MedicationScheduleEntity(id = 7, medicationId = 3, timeOfDay = "13:00")
+
+  @Test fun disabledAndDeletedSchedulesSkipAllThreeMedicationBroadcasts() = runBlocking {
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    notifications.setNotificationsEnabled(true)
+    ReminderScheduler.createNotificationChannel(app)
+    val db = MedTraceDatabase.getInstance(app)
+    val receiver = AlarmReceiver()
+    val action = "com.example.TEST_MEDICATION_BROADCAST"
+    app.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
+    val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+    try {
+      DiagnosticLogger.init(app)
+      db.medicationDao().insert(MedicationEntity(id = 3, name = "示例", shortName = "示例", specification = "", remainingCount = 5.0))
+      val types = listOf(ReminderScheduler.TYPE_MEDICATION, ReminderScheduler.TYPE_MEDICATION_OVERDUE,
+        ReminderScheduler.TYPE_MEDICATION_SNOOZE)
+      for (inactive in listOf(plan.copy(enabled = false), plan.copy(id = 8, isDeleted = true))) {
+        db.scheduleDao().insert(inactive)
+        for (type in types) {
+          app.sendBroadcast(Intent(action).setPackage(app.packageName)
+            .putExtra(ReminderScheduler.EXTRA_TYPE, type).putExtra(ReminderScheduler.EXTRA_ID, inactive.id))
+          shadowOf(Looper.getMainLooper()).idle()
+          shadowOf(shadowOf(receiver).originalPendingResult).future.get(5, TimeUnit.SECONDS)
+          assertTrue(DiagnosticLogger.getPendingEntries().any {
+            it.message.startsWith("type=$type id=${inactive.id} validSchedule=false") && it.message.endsWith("result=SKIPPED")
+          })
+          assertTrue(notifications.allNotifications.isEmpty())
+          assertNull(shadowOf(app).nextStartedService)
+        }
+      }
+    } finally {
+      Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+      app.unregisterReceiver(receiver)
+      db.close()
+    }
+  }
 
   @Test fun bothMedicationAlarmsCarryDeadlinesAndDowngradeTogether() = runBlocking {
     val db = Room.inMemoryDatabaseBuilder(app, MedTraceDatabase::class.java).build()

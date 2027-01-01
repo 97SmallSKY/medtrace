@@ -59,7 +59,8 @@ class AlarmReceiver : BroadcastReceiver() {
         if (alarm || (type == ReminderScheduler.TYPE_MEDICATION && id > 0)) {
           val schedule = db.scheduleDao().getScheduleById(id)
           val med = schedule?.let { db.medicationDao().getMedicationById(it.medicationId) }
-          val validSchedule = schedule != null && med != null && med.isActive && !med.isDeleted &&
+          val validSchedule = schedule != null && schedule.enabled && !schedule.isDeleted &&
+            med != null && med.isActive && !med.isDeleted &&
             med.reminderEnabled && (!alarm || schedule.overdueAlarmEnabled) &&
             ScheduleDoseResolver.resolveDoseForDate(schedule, scheduledDate) != null
           val status = db.logDao().findByScheduleAndDate(id, scheduledDate)?.status

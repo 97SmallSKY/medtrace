@@ -16,6 +16,7 @@ import com.example.data.remote.*
 import com.example.ui.*
 import com.example.ui.screens.*
 import com.example.ui.theme.*
+import com.example.util.AssembledContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.ConnectException
@@ -40,6 +41,13 @@ import org.robolectric.shadows.util.DataSource
 class V21AiTimelineProfileAndThemeTest {
   @get:Rule val compose = createComposeRule()
   private val app get() = ApplicationProvider.getApplicationContext<MedTraceApp>()
+
+  private fun waitForSend(model: AiConsultationViewModel) {
+    compose.waitUntil(5000) {
+      shadowOf(android.os.Looper.getMainLooper()).idle()
+      !model.isSending.value
+    }
+  }
 
   @Implements(MediaRecorder::class)
   class RecordingStub : ShadowMediaRecorder() {
@@ -101,6 +109,69 @@ class V21AiTimelineProfileAndThemeTest {
     chip.assertDoesNotExist()
     input.assertTextContains("")
     send.assertIsNotEnabled()
+    model.viewModelScope.cancel()
+  }
+
+  @Config(qualifiers = "w420dp-h880dp")
+  @Test fun delayedFirstReplyKeepsSelectedHistoryAndNextQuestion() {
+    val config = AppConfig(aiBaseUrl = "https://example.org", aiBearerToken = "test", aiModel = "demo")
+    val repository = app.container.repository
+    val historyId = runBlocking {
+      val id = repository.createAiSession("历史复诊", 0, 1, 0, "demo")
+      repository.insertAiMessage(id, "USER", "上次复诊")
+      repository.insertAiMessage(id, "ASSISTANT", "上次回复")
+      id
+    }
+    val reply = CompletableDeferred<String>()
+    val requests = mutableListOf<List<ChatPayloadMessage>>()
+    val model = AiConsultationViewModel(app) { _, messages ->
+      requests.add(messages)
+      Result.success(if (requests.size == 1) reply.await() else "复诊回复")
+    }
+    model.setMode(AiConsultMode.SERVER_AI)
+    compose.setContent {
+      AiConsultationScreen(TodayUiState(), config, model, 30, "近 30 天", null,
+        { _, _ -> }, {}, {}, {}, { _, _, _ -> }, {}, {})
+    }
+    val input = compose.onNodeWithTag("ai_chat_input")
+    val send = compose.onNodeWithTag("ai_send_button")
+    input.performTextInput("新对话首问")
+    send.performClick()
+    send.assertIsNotEnabled()
+    compose.onNodeWithTag("ai_history_button").performClick()
+    compose.waitUntil(5000) { compose.onAllNodesWithText("历史复诊").fetchSemanticsNodes().isNotEmpty() }
+    compose.onNodeWithText("历史复诊").performClick()
+    input.performTextReplacement("继续复诊")
+    reply.complete("首问回复")
+    waitForSend(model)
+    assertEquals(historyId, model.selectedSessionId.value)
+    input.assertTextContains("继续复诊")
+    send.performClick()
+    waitForSend(model)
+    assertEquals(listOf("上次复诊", "上次回复", "继续复诊"), requests[1].drop(1).map { it.content })
+
+    compose.onNodeWithTag("ai_history_button").performClick()
+    compose.onNodeWithText("新对话首问").performClick()
+    compose.waitUntil(5000) {
+      shadowOf(android.os.Looper.getMainLooper()).idle()
+      model.messages.value.lastOrNull()?.contentMarkdown == "首问回复"
+    }
+    assertEquals(listOf("新对话首问", "首问回复"), model.messages.value.map { it.contentMarkdown })
+    model.viewModelScope.cancel()
+  }
+
+  @Test fun delayedFirstReplyDoesNotSelectSessionAfterStartingAnotherChat() {
+    val config = AppConfig(aiBaseUrl = "https://example.org", aiBearerToken = "test", aiModel = "demo")
+    val reply = CompletableDeferred<String>()
+    val model = AiConsultationViewModel(app) { _, _ -> Result.success(reply.await()) }
+    model.draftQuestion = "首问"
+    model.sendMessage(config, AssembledContext("", "", 0, ""), "", 30)
+    model.startNewSession()
+    model.draftQuestion = "另一条问题"
+    reply.complete("首问回复")
+    waitForSend(model)
+    assertNull(model.selectedSessionId.value)
+    assertEquals("另一条问题", model.draftQuestion)
     model.viewModelScope.cancel()
   }
 
@@ -255,6 +326,29 @@ class V21AiTimelineProfileAndThemeTest {
     compose.onNodeWithText("自定义复查").performClick()
     compose.onNodeWithTag("ai_chat_input").assertTextContains("复查【时间】").performTextReplacement("复查明天")
     compose.onNodeWithTag("ai_send_button").assertIsEnabled()
+    model.viewModelScope.cancel()
+  }
+
+  @Test fun oversizedVideoBatchStopsBeforeNextFileAndKeepsDraft() {
+    val config = AppConfig(aiBaseUrl = "https://example.org", aiBearerToken = "test",
+      aiModel = "demo", aiSupportsVideo = true)
+    val model = AiConsultationViewModel(app)
+    val videos = List(2) { index ->
+      val file = File(app.cacheDir, "clip-$index.mp4")
+      RandomAccessFile(file, "rw").use { it.setLength(8L * 1024 * 1024) }
+      ChatMediaAttachment(ChatMediaType.VIDEO, file.path, file.name, "mp4")
+    }
+    // 超出总量后必须停止读取，不能继续处理最后一个不存在的文件。
+    val attachments = videos + videos.first().copy(localPath = File(app.cacheDir, "missing.mp4").path)
+    model.draftAttachments.addAll(attachments)
+    model.draftQuestion = "请比较两段视频"
+    model.sendMessage(config, AssembledContext("", "", 0, ""), "", 30)
+    waitForSend(model)
+    assertEquals("附件编码后总大小超过 12 MiB，请减少附件后重试", model.errorMessage.value)
+    assertEquals("请比较两段视频", model.draftQuestion)
+    assertEquals(attachments, model.draftAttachments.toList())
+    assertTrue(videos.all { File(it.localPath).exists() })
+    assertNull(model.selectedSessionId.value)
     model.viewModelScope.cancel()
   }
 

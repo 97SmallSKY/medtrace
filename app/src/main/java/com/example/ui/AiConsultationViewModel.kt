@@ -46,6 +46,8 @@ class AiConsultationViewModel @JvmOverloads constructor(
 
   private val _selectedSessionId = MutableStateFlow<Long?>(null)
   val selectedSessionId: StateFlow<Long?> = _selectedSessionId.asStateFlow()
+  // 连续新建对话时会话 ID 都为空，仍需区分每次选择。
+  private var selectionVersion = 0L
 
   val sessions: StateFlow<List<AiConsultationEntity>> =
     repository.observeAiSessions()
@@ -99,11 +101,13 @@ class AiConsultationViewModel @JvmOverloads constructor(
   }
 
   fun startNewSession() {
+    selectionVersion++
     _selectedSessionId.value = null
     _errorMessage.value = null
   }
 
   fun selectSession(sessionId: Long) {
+    selectionVersion++
     _selectedSessionId.value = sessionId
     _errorMessage.value = null
   }
@@ -176,6 +180,7 @@ class AiConsultationViewModel @JvmOverloads constructor(
     val attachments = draftAttachments.toList()
     val history = messages.value.takeLast(12)
     val existingId = _selectedSessionId.value
+    val selectionAtSend = selectionVersion
     _errorMessage.value = null
     _isSending.value = true
 
@@ -204,7 +209,7 @@ class AiConsultationViewModel @JvmOverloads constructor(
               rangeEndAt = now,
               selectedEventCount = assembledContext.eventCount,
               modelName = config.aiModel,
-            ).also { _selectedSessionId.value = it }
+            )
 
         repository.insertAiMessage(
           sessionId = sessionId,
@@ -217,6 +222,9 @@ class AiConsultationViewModel @JvmOverloads constructor(
           role = "ASSISTANT",
           contentMarkdown = reply,
         )
+        if (existingId == null && selectionVersion == selectionAtSend) {
+          _selectedSessionId.value = sessionId
+        }
         if (draftQuestion == question) draftQuestion = ""
         draftAttachments.removeAll(attachments)
         attachments.forEach { File(it.localPath).delete() }

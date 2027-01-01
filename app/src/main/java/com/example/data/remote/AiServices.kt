@@ -452,6 +452,10 @@ object AiOcrClient {
  * AI 助手通过自建接口发送对话和附件。
  */
 object AiChatClient {
+  // 8 MiB 原视频编码后约 10.7 MiB。限制整次请求，给 JSON 和 HTTP 请求体留出内存。
+  private const val MAX_ENCODED_BYTES = 12 * 1024 * 1024
+  private const val MEDIA_SIZE_HINT = "附件编码后总大小超过 12 MiB，请减少附件后重试"
+
   internal fun buildChatRequestBody(
     model: String,
     messages: List<ChatPayloadMessage>,
@@ -490,7 +494,7 @@ object AiChatClient {
     return JSONObject().put("model", model.trim()).put("temperature", 0.4).put("messages", turns)
   }
 
-  internal fun readMedia(attachment: ChatMediaAttachment): ChatMediaData {
+  internal fun readMedia(attachment: ChatMediaAttachment, remainingBytes: Int = MAX_ENCODED_BYTES): ChatMediaData {
     val file = File(attachment.localPath)
     if (attachment.type == ChatMediaType.VIDEO) {
       val frames = mutableListOf<String>()
@@ -521,9 +525,15 @@ object AiChatClient {
       } finally {
         retriever.release()
       }
-      if (frames.isNotEmpty()) return ChatMediaData(jpegFrames = frames.distinct())
+      if (frames.isNotEmpty()) {
+        val uniqueFrames = frames.distinct()
+        require(uniqueFrames.sumOf { it.length } <= remainingBytes) { MEDIA_SIZE_HINT }
+        return ChatMediaData(jpegFrames = uniqueFrames)
+      }
       require(file.length() <= 8L * 1024 * 1024) { "无法提取视频画面，原视频超过 8 MB，请选择较短的视频" }
     }
+    // Base64 每 3 字节生成 4 个字符，先按文件长度检查再读入内存。
+    require((file.length() + 2) / 3 * 4 <= remainingBytes) { MEDIA_SIZE_HINT }
     return ChatMediaData(Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
   }
 
@@ -536,9 +546,12 @@ object AiChatClient {
         if (!config.isAiConfigured) {
           throw IllegalStateException("尚未配置 AI 服务器接口")
         }
+        var remainingBytes = MAX_ENCODED_BYTES
         val media = messages.flatMap { it.attachments }.associateWith { attachment ->
           require(attachment.type.supportedBy(config)) { MEDIA_CAPABILITY_HINT }
-          readMedia(attachment)
+          val data = readMedia(attachment, remainingBytes)
+          remainingBytes -= data.base64.length + data.jpegFrames.sumOf { it.length }
+          data
         }
         val payload = buildChatRequestBody(config.aiModel, messages, media).toString()
 

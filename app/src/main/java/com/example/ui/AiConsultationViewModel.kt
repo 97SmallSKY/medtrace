@@ -8,10 +8,12 @@ import com.example.data.config.AppConfig
 import com.example.data.local.AiConsultationEntity
 import com.example.data.local.AiMessageEntity
 import com.example.data.remote.AiChatClient
+import com.example.data.remote.ChatMediaAttachment
 import com.example.data.remote.ChatPayloadMessage
 import com.example.util.AiSuggestedQuestionsHelper
 import com.example.util.AssembledContext
 import com.example.util.TimelineContextBuilder
+import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -149,15 +151,16 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
     assembledContext: AssembledContext,
     promptTemplate: String,
     daysLimit: Int?,
-  ) {
+    attachments: List<ChatMediaAttachment> = emptyList(),
+  ): Boolean {
     val cleanQ = question.trim()
-    if (cleanQ.isEmpty()) return
+    if (cleanQ.isEmpty() || _isSending.value) return false
     if (!config.isAiConfigured) {
       _showUnconfiguredDialog.value = true
-      return
+      return false
     }
-    if (_isSending.value) return
 
+    val history = messages.value.takeLast(12)
     _errorMessage.value = null
     _isSending.value = true
 
@@ -194,15 +197,11 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
           )
         )
 
-        val currentHistory = messages.value
-        currentHistory.takeLast(12).forEach { msg ->
+        history.forEach { msg ->
           val apiRole = if (msg.role == "ASSISTANT") "assistant" else "user"
           payload.add(ChatPayloadMessage(apiRole, msg.contentMarkdown))
         }
-        // Ensure latest user prompt is present even if Flow hasn't emitted yet
-        if (payload.lastOrNull()?.role != "user" || payload.lastOrNull()?.content != cleanQ) {
-          payload.add(ChatPayloadMessage("user", cleanQ))
-        }
+        payload.add(ChatPayloadMessage("user", cleanQ, attachments))
 
         AiChatClient.sendChat(config, payload)
           .onSuccess { reply ->
@@ -217,7 +216,9 @@ class AiConsultationViewModel(application: Application) : AndroidViewModel(appli
           }
       } finally {
         _isSending.value = false
+        attachments.forEach { File(it.localPath).delete() }
       }
     }
+    return true
   }
 }

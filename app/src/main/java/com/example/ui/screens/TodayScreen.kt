@@ -94,6 +94,8 @@ import com.example.ui.components.EditableDropdownField
 import com.example.ui.components.SwipeToRevealDeleteRow
 import com.example.ui.components.asOptions
 import com.example.ui.theme.MedAmber
+import com.example.ui.theme.MedAmberDark
+import com.example.ui.theme.MedOutline
 import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBg
 import com.example.ui.theme.MedBlue
@@ -184,11 +186,11 @@ fun TodayScreen(
             border = BorderStroke(1.dp, MedAmber),
           ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-              Text("超时未确认", color = MedAmber, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+              Text("超时未确认", color = MedAmberDark, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
               uiState.missedOverdueItems.forEach { item ->
                 Row(Modifier.fillMaxWidth().clickable { statusDialogMed = item }, verticalAlignment = Alignment.CenterVertically) {
-                  Text("原定 ${item.timeOfDay} · ${item.title} · ${QuantityFormatter.formatWithUnit(item.log.doseAmount, item.unit)}", Modifier.weight(1f))
-                  TextButton(onClick = { onToggleMed(item, true) }) { Text("确认已服", color = MedAmber) }
+                  Text("原定 ${item.timeOfDay} · ${item.title} · ${QuantityFormatter.formatWithUnit(item.log.doseAmount, item.unit)}", Modifier.weight(1f), color = MedAmberDark)
+                  TextButton(onClick = { onToggleMed(item, true) }) { Text("确认已服", color = MedAmberDark) }
                 }
               }
             }
@@ -222,7 +224,7 @@ fun TodayScreen(
                 maxLines = 1,
                 softWrap = false,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MedRed,
+                color = MedBlue,
                 modifier = Modifier.clickable(onClick = onGoToToday),
               )
             }
@@ -425,7 +427,7 @@ private fun TodayHeader(
         Surface(
           onClick = onGoToToday,
           shape = RoundedCornerShape(14.dp),
-          color = MedRedSoft,
+          color = MedBlueSoft,
           modifier = Modifier.testTag("today_return_button"),
         ) {
           Text(
@@ -433,7 +435,7 @@ private fun TodayHeader(
             maxLines = 1,
             softWrap = false,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = MedRed,
+            color = MedBlue,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
           )
         }
@@ -531,7 +533,7 @@ private fun TimeGroupSection(
       Icon(
         imageVector = Icons.Outlined.Schedule,
         contentDescription = null,
-        tint = MedRed,
+        tint = MedTextSecondary,
         modifier = Modifier.size(20.dp),
       )
       Text(
@@ -542,7 +544,7 @@ private fun TimeGroupSection(
             fontFeatureSettings = "tnum",
             fontSize = 19.sp,
           ),
-        color = MedRed,
+        color = MedTextPrimary,
       )
     }
 
@@ -563,9 +565,9 @@ private fun TimeGroupSection(
             val pending = section.filterIsInstance<TodayItem.MedItem>().filter {
               it.isVirtualUnrecorded || it.log.isPendingDose
             }
-            Row(Modifier.fillMaxWidth().background(MedRedSoft).padding(horizontal = 16.dp, vertical = 6.dp),
+            Row(Modifier.fillMaxWidth().background(MedSurfaceMuted).padding(horizontal = 16.dp, vertical = 6.dp),
               verticalAlignment = Alignment.CenterVertically) {
-              Text(first.groupName.ifBlank { "同服药组" }, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+              Text(first.groupName.ifBlank { "同服药组" }, Modifier.weight(1f), color = MedTextPrimary, fontWeight = FontWeight.Bold)
               if (!isFutureDate && pending.distinctBy { it.log.medicationId }.size >= 2) {
                 TextButton(
                   onClick = { onConfirmMedicationGroup(pending) },
@@ -601,8 +603,8 @@ private fun TimeGroupSection(
                     val noteHint = if (item.log.note.isNotBlank()) " (${item.log.note})" else ""
                     TodayTaskRow(
                       icon = Icons.Rounded.Medication,
-                      iconBg = MedRedSoft,
-                      iconTint = MedRed,
+                      iconBg = MedSurfaceMuted,
+                      iconTint = MedTextPrimary,
                       title = item.title,
                       subtitle = "${item.subtitle}$statusHint$noteHint",
                       badgeText =
@@ -761,7 +763,7 @@ private fun TodayTaskRow(
             .background(bgColor)
             .then(
               if (statusKind == TaskStatusKind.PENDING || statusKind == TaskStatusKind.MISSED) {
-                Modifier.border(2.dp, MedRed, CircleShape)
+                Modifier.border(2.dp, if (statusKind == TaskStatusKind.MISSED) MedRed else MedOutline, CircleShape)
               } else {
                 Modifier
               }
@@ -800,10 +802,10 @@ private fun TodayEmptyCard(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Box(
-        modifier = Modifier.size(56.dp).clip(CircleShape).background(MedRedSoft),
+        modifier = Modifier.size(56.dp).clip(CircleShape).background(MedSurfaceMuted),
         contentAlignment = Alignment.Center,
       ) {
-        Icon(Icons.Rounded.Medication, contentDescription = null, tint = MedRed, modifier = Modifier.size(28.dp))
+        Icon(Icons.Rounded.Medication, contentDescription = null, tint = MedTextPrimary, modifier = Modifier.size(28.dp))
       }
       Text("当日暂无定时提醒", style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
       Text(
@@ -913,7 +915,7 @@ private fun MedicationTaskDetailDialog(
               Checkbox(
                 checked = syncStock,
                 onCheckedChange = { syncStock = it },
-                colors = CheckboxDefaults.colors(checkedColor = MedRed),
+                colors = CheckboxDefaults.colors(checkedColor = MedBlue),
                 modifier = Modifier.testTag("sync_stock_checkbox"),
               )
               Column {

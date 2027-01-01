@@ -317,7 +317,7 @@ data class DrugCatalogEntity(
 )
 
 /**
- * AI 建议时间线事件表：沉淀 AI 问诊回复或手动保存的健康建议摘要，独立于对话流展示与编辑。
+ * 时间线单独保存 AI 助手回复和手动记录的健康建议。
  */
 @Entity(
   tableName = "ai_advice",
@@ -327,6 +327,6 @@ data class AiAdviceEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val questionSummary: String,
   val adviceBody: String,
-  val sourceLabel: String = "AI 问诊",
+  val sourceLabel: String = "AI 助手",
   val createdAt: Long = System.currentTimeMillis(),
 )

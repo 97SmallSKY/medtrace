@@ -179,7 +179,7 @@ fun VisitDetailDialog(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MedBlue, modifier = Modifier.size(13.dp))
-                Text("AI 识别归档", style = MaterialTheme.typography.labelSmall, color = MedBlue)
+                Text("病历识别", style = MaterialTheme.typography.labelSmall, color = MedBlue)
               }
             }
           }
@@ -198,7 +198,7 @@ fun VisitDetailDialog(
             }
           }
           if (images.isNotEmpty()) {
-            Text("关联病历图片（点击全屏缩放）", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
+            Text("病历原图（点击缩略图查看和缩放）", style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               items(items = images, key = { it.id }) { img ->
                 val source = if (File(img.localPath).exists()) img.localPath else img.remoteUrl
@@ -1053,7 +1053,7 @@ fun AiAdviceDetailDialog(
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(shape = RoundedCornerShape(8.dp), color = MedPurpleSoft) {
               Text(
-                text = advice.sourceLabel.ifBlank { "AI 问诊" },
+                text = advice.sourceLabel.ifBlank { "AI 助手" },
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MedPurple,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1082,7 +1082,7 @@ fun AiAdviceDetailDialog(
             maxLines = 2,
             modifier = Modifier.fillMaxWidth(),
           )
-          EditableDropdownField("来源标签", sourceLabel, listOf("AI 问诊", "网页 AI", "自建服务器 AI").asOptions(),
+          EditableDropdownField("来源标签", sourceLabel, listOf("AI 助手", "网页 AI", "自建服务器 AI").asOptions(),
             { sourceLabel = it })
           OutlinedTextField(
             value = adviceBody,
@@ -1103,7 +1103,7 @@ fun AiAdviceDetailDialog(
               advice.copy(
                 questionSummary = questionSummary.trim(),
                 adviceBody = adviceBody.trim(),
-                sourceLabel = sourceLabel.trim().ifBlank { "AI 问诊" },
+                sourceLabel = sourceLabel.trim().ifBlank { "AI 助手" },
               )
             )
             editing = false

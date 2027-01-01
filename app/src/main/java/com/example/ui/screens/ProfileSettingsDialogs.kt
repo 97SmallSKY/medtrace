@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,8 +86,12 @@ fun AiServerConfigDialog(
   onFetchModels: (baseUrl: String, tokenInput: String) -> Unit,
   onTest: (baseUrl: String, tokenInput: String, model: String) -> Unit,
   onDismiss: () -> Unit,
-  onSave: (baseUrl: String, tokenInput: String?, model: String, provider: String?) -> Unit,
+  onSave: (baseUrl: String, tokenInput: String?, model: String, provider: String?,
+           supportsImage: Boolean, supportsAudio: Boolean, supportsVideo: Boolean) -> Unit,
 ) {
+  var supportsImage by remember { mutableStateOf(config.aiSupportsImage) }
+  var supportsAudio by remember { mutableStateOf(config.aiSupportsAudio) }
+  var supportsVideo by remember { mutableStateOf(config.aiSupportsVideo) }
   val initialPresetId =
     remember(config.aiBaseUrl) {
       com.example.data.local.AiProviderPresets.ALL.firstOrNull {
@@ -316,6 +321,22 @@ fun AiServerConfigDialog(
           }
         }
 
+        Text("当前模型多模态能力", style = MaterialTheme.typography.titleSmall)
+        Column {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(supportsImage, { supportsImage = it }, Modifier.testTag("ai_cap_image"))
+            Text("支持图片")
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(supportsAudio, { supportsAudio = it }, Modifier.testTag("ai_cap_audio"))
+            Text("支持录音")
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(supportsVideo, { supportsVideo = it }, Modifier.testTag("ai_cap_video"))
+            Text("支持视频")
+          }
+        }
+
         Surface(
           onClick = { onTest(baseUrl, tokenInput, model) },
           shape = RoundedCornerShape(12.dp),
@@ -334,7 +355,7 @@ fun AiServerConfigDialog(
     confirmButton = {
       Button(
         onClick = {
-          onSave(baseUrl, tokenInput.takeIf { it.isNotBlank() }, model, selectedPresetId)
+          onSave(baseUrl, tokenInput.takeIf { it.isNotBlank() }, model, selectedPresetId, supportsImage, supportsAudio, supportsVideo)
           onDismiss()
         },
         colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),

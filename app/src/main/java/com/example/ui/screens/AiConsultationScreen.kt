@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,11 +45,15 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,10 +68,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,12 +87,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.config.AppConfig
+import com.example.data.config.QuestionTemplate
 import com.example.data.config.UrlValidator
 import com.example.data.local.AiConsultationEntity
 import com.example.data.local.AiMessageEntity
 import com.example.data.local.DateUtils
+import com.example.data.remote.ChatMediaAttachment
+import com.example.data.remote.ChatMediaType
+import com.example.data.remote.MEDIA_CAPABILITY_HINT
+import com.example.data.remote.MedicalImageProcessor
 import com.example.ui.AdherenceSummary
 import com.example.ui.AiConsultMode
 import com.example.ui.AiConsultationViewModel
@@ -106,8 +124,14 @@ import com.example.ui.theme.MedSurfaceMuted
 import com.example.ui.theme.MedTextPrimary
 import com.example.ui.theme.MedTextSecondary
 import com.example.util.AssembledContext
+import com.example.util.AudioNoteRecorder
 import com.example.util.ContextCategory
 import com.example.util.TimelineContextBuilder
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AiConsultationScreen(
@@ -125,6 +149,8 @@ fun AiConsultationScreen(
   onOpenSettings: () -> Unit,
   onShowMessage: (String) -> Unit,
   modifier: Modifier = Modifier,
+  onSaveCustomQuestionTemplate: (String, String) -> Unit = { _, _ -> },
+  onDeleteCustomQuestionTemplate: (String) -> Unit = {},
 ) {
   val context = LocalContext.current
   val mode by aiViewModel.mode.collectAsStateWithLifecycle()
@@ -142,7 +168,9 @@ fun AiConsultationScreen(
   var webQuestion by remember { mutableStateOf("") }
   var includedCategories by remember { mutableStateOf(ContextCategory.entries.toSet()) }
   var showArchiveDetailDialog by remember { mutableStateOf(false) }
-  var serverTemplateExpanded by remember { mutableStateOf(false) }
+  var templateExpanded by remember(mode) { mutableStateOf(false) }
+  var showTemplates by remember { mutableStateOf(false) }
+  var preview by remember { mutableStateOf<String?>(null) }
   var showHistoryDialog by remember { mutableStateOf(false) }
   var templateField by remember(config.aiPromptTemplate) {
     mutableStateOf(TextFieldValue(config.aiPromptTemplate))
@@ -160,9 +188,9 @@ fun AiConsultationScreen(
       )
     }
 
-  LaunchedEffect(messages.size) {
-    if (messages.isNotEmpty()) {
-      listState.animateScrollToItem(messages.lastIndex)
+  LaunchedEffect(mode, messages.size) {
+    if (mode == AiConsultMode.SERVER_AI && messages.isNotEmpty()) {
+      listState.animateScrollToItem(messages.lastIndex + 2) // 档案卡和提示词卡在对话前
     }
   }
 
@@ -182,73 +210,19 @@ fun AiConsultationScreen(
     templateField = TextFieldValue(text = updated, selection = TextRange(nextCursor))
   }
 
-  Column(modifier = modifier.fillMaxSize().background(MedBg)) {
-    // Header
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("AI 问诊", style = MaterialTheme.typography.headlineLarge, color = MedTextPrimary)
-        if (config.isAiConfigured) Surface(shape = RoundedCornerShape(8.dp), color = MedPurpleSoft) {
-          Text(
-            text = config.aiModel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MedPurple,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-          )
-        }
-      }
-      Row {
-        IconButton(onClick = { showHistoryDialog = true }, modifier = Modifier.testTag("ai_history_button")) {
-          Icon(Icons.Rounded.History, contentDescription = "历史会话", tint = MedTextPrimary)
-        }
-        IconButton(onClick = aiViewModel::startNewSession, modifier = Modifier.testTag("ai_new_chat_button")) {
-          Icon(Icons.Rounded.AddComment, contentDescription = "新建问诊", tint = MedTextPrimary)
-        }
-      }
+  val renderWebPrompt = { TimelineContextBuilder.renderPrompt(templateField.text, assembledContext, webQuestion) }
+  val templatesButton: @Composable () -> Unit = {
+    TextButton(onClick = { showTemplates = true }, modifier = Modifier.testTag("ai_question_templates_button")) {
+      Text("提问模板", color = MedBlue)
     }
-
-    // Dual-mode segmented toggle
-    Surface(
-      shape = RoundedCornerShape(16.dp),
-      color = MedSurface,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-      shadowElevation = 1.dp,
-    ) {
-      Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        AiConsultMode.entries.forEach { tabMode ->
-          val active = tabMode == mode
-          Surface(
-            onClick = { aiViewModel.setMode(tabMode) },
-            shape = RoundedCornerShape(12.dp),
-            color = if (active) MedRed else Color.Transparent,
-            modifier = Modifier.weight(1f).testTag("ai_mode_${tabMode.name.lowercase()}"),
-          ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
-              Text(
-                tabMode.label,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
-                color = if (active) Color.White else MedTextSecondary,
-              )
-            }
-          }
-        }
-      }
-    }
-
-    Spacer(modifier = Modifier.height(10.dp))
-
-    // Shared compact Health Archive Detail entry card (opens full read-only archive modal with range + category filters)
+  }
+  val archiveCard: @Composable () -> Unit = {
     Surface(
       onClick = { showArchiveDetailDialog = true },
       shape = RoundedCornerShape(18.dp),
       color = MedSurface,
       shadowElevation = 1.dp,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("ai_view_archive_detail_card"),
+      modifier = Modifier.fillMaxWidth().testTag("ai_view_archive_detail_card"),
     ) {
       Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -269,14 +243,14 @@ fun AiConsultationScreen(
             }
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
               Text(
-                text = "查看个人健康档案详情（共 ${assembledContext.eventCount} 条事件）",
+                text = "本次附带健康档案 · ${assembledContext.eventCount} 条事件",
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 color = MedTextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
               Text(
-                text = "${assembledContext.rangeLabel} · 已选 ${includedCategories.size}/${ContextCategory.entries.size} 类 · 实时注入 {{个人健康档案}}",
+                text = "${assembledContext.rangeLabel} · 点击调整范围和类别",
                 style = MaterialTheme.typography.labelSmall,
                 color = MedTextSecondary,
                 maxLines = 1,
@@ -292,18 +266,131 @@ fun AiConsultationScreen(
           )
         }
 
+        if (mode == AiConsultMode.WEB_AI) {
+          TextButton(onClick = { preview = renderWebPrompt() }) {
+            Text("预览将复制的全文", color = MedBlue)
+          }
+        }
         if (reportSummary != null) {
           Surface(
             onClick = onClearReportSummary,
             shape = RoundedCornerShape(10.dp),
-            color = MedRedSoft,
+            color = MedBlueSoft,
           ) {
             Text(
               "已附加依从性报告 ${reportSummary.formattedRate} · 点击移除 ×",
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-              color = MedRed,
+              color = MedBlue,
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
+          }
+        }
+      }
+    }
+  }
+  val promptCard: @Composable () -> Unit = {
+    Surface(
+      shape = RoundedCornerShape(18.dp),
+      color = MedSurface,
+      shadowElevation = 1.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .clickable { templateExpanded = !templateExpanded }
+              .padding(vertical = 4.dp)
+              .testTag(if (mode == AiConsultMode.WEB_AI) "ai_web_template_toggle" else "ai_server_template_toggle"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = MedPurple, modifier = Modifier.size(16.dp))
+            Text(
+              text = "高级设置 · 编辑提示词",
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+              color = MedTextPrimary,
+            )
+          }
+          Icon(
+            imageVector = if (templateExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+            contentDescription = if (templateExpanded) "收起提示词模板" else "展开提示词模板",
+            tint = MedTextSecondary,
+          )
+        }
+        if (templateExpanded) {
+          Spacer(modifier = Modifier.height(8.dp))
+          PromptTemplateEditorBody(
+            templateField = templateField,
+            eventCount = assembledContext.eventCount,
+            onTemplateChange = { templateField = it },
+            onInsertPlaceholder = insertPlaceholderAtCursor,
+            onSaveDefault = { onSavePromptTemplate(templateField.text) },
+            onResetDefault = {
+              onResetPromptTemplate()
+              templateField = TextFieldValue(AppConfig.DEFAULT_AI_PROMPT_TEMPLATE)
+            },
+          )
+        }
+      }
+    }
+  }
+
+  Column(modifier = modifier.fillMaxSize().background(MedBg)) {
+    // Header
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("AI 助手", style = MaterialTheme.typography.headlineLarge, color = MedTextPrimary)
+        if (config.isAiConfigured) Surface(shape = RoundedCornerShape(8.dp), color = MedPurpleSoft) {
+          Text(
+            text = config.aiModel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MedPurple,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+          )
+        }
+      }
+      Row {
+        IconButton(onClick = { showHistoryDialog = true }, modifier = Modifier.testTag("ai_history_button")) {
+          Icon(Icons.Rounded.History, contentDescription = "历史会话", tint = MedTextPrimary)
+        }
+        IconButton(onClick = aiViewModel::startNewSession, modifier = Modifier.testTag("ai_new_chat_button")) {
+          Icon(Icons.Rounded.AddComment, contentDescription = "新建对话", tint = MedTextPrimary)
+        }
+      }
+    }
+
+    // Dual-mode segmented toggle
+    Surface(
+      shape = RoundedCornerShape(16.dp),
+      color = MedSurface,
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+      shadowElevation = 1.dp,
+    ) {
+      Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        AiConsultMode.entries.forEach { tabMode ->
+          val active = tabMode == mode
+          Surface(
+            onClick = { aiViewModel.setMode(tabMode) },
+            shape = RoundedCornerShape(12.dp),
+            color = if (active) MedBlue else Color.Transparent,
+            modifier = Modifier.weight(1f).testTag("ai_mode_${tabMode.name.lowercase()}"),
+          ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+              Text(
+                tabMode.label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                color = if (active) Color.White else MedTextSecondary,
+              )
+            }
           }
         }
       }
@@ -313,57 +400,6 @@ fun AiConsultationScreen(
 
     when (mode) {
       AiConsultMode.SERVER_AI -> {
-        // Collapsible pre-prompt template panel for Server AI mode
-        Surface(
-          shape = RoundedCornerShape(18.dp),
-          color = MedSurface,
-          shadowElevation = 1.dp,
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        ) {
-          Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-            Row(
-              modifier =
-                Modifier.fillMaxWidth()
-                  .clip(RoundedCornerShape(10.dp))
-                  .clickable { serverTemplateExpanded = !serverTemplateExpanded }
-                  .padding(vertical = 4.dp)
-                  .testTag("ai_server_template_toggle"),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Rounded.Tune, contentDescription = null, tint = MedPurple, modifier = Modifier.size(16.dp))
-                Text(
-                  text = "前置提示词模板（占位符模式）",
-                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                  color = MedTextPrimary,
-                )
-              }
-              Icon(
-                imageVector = if (serverTemplateExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                contentDescription = if (serverTemplateExpanded) "收起提示词模板" else "展开提示词模板",
-                tint = MedTextSecondary,
-              )
-            }
-            if (serverTemplateExpanded) {
-              Spacer(modifier = Modifier.height(8.dp))
-              PromptTemplateEditorBody(
-                templateField = templateField,
-                eventCount = assembledContext.eventCount,
-                onTemplateChange = { templateField = it },
-                onInsertPlaceholder = insertPlaceholderAtCursor,
-                onSaveDefault = { onSavePromptTemplate(templateField.text) },
-                onResetDefault = {
-                  onResetPromptTemplate()
-                  templateField = TextFieldValue(AppConfig.DEFAULT_AI_PROMPT_TEMPLATE)
-                },
-              )
-            }
-          }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
         // Chat messages area
         LazyColumn(
           state = listState,
@@ -371,6 +407,8 @@ fun AiConsultationScreen(
           contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+          item(key = "archive") { archiveCard() }
+          item(key = "prompt") { promptCard() }
           if (messages.isEmpty()) {
             item {
               Surface(
@@ -460,7 +498,7 @@ fun AiConsultationScreen(
                   onSaveAiAdvice(
                     prevUserQuestion.take(36),
                     msg.contentMarkdown,
-                    "AI 问诊 · ${assembledContext.rangeLabel}",
+                    "AI 助手",
                   )
                 },
               )
@@ -479,7 +517,7 @@ fun AiConsultationScreen(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MedRed)
+                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MedBlue)
                   Text("AI 正在结合病历分析中…", style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
                 }
               }
@@ -509,145 +547,103 @@ fun AiConsultationScreen(
           }
         }
 
-        // Bottom input bar
-        Surface(color = MedSurface, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            OutlinedTextField(
-              value = inputText,
-              onValueChange = { inputText = it },
-              placeholder = { Text("描述症状或提问…") },
-              maxLines = 3,
-              shape = RoundedCornerShape(22.dp),
-              modifier = Modifier.weight(1f).testTag("ai_chat_input"),
-            )
-            Surface(
-              onClick = {
-                val q = inputText.trim()
-                if (q.isNotEmpty() && !isSending) {
-                  aiViewModel.sendMessage(q, config, assembledContext, templateField.text, contextDaysLimit)
-                  inputText = ""
-                }
-              },
-              shape = CircleShape,
-              color = if (inputText.isNotBlank() && !isSending) MedRed else MedDivider,
-              modifier = Modifier.size(48.dp).testTag("ai_send_button"),
-            ) {
-              Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送问题", tint = Color.White, modifier = Modifier.size(20.dp))
-              }
-            }
-          }
-        }
+        ServerInputBar(
+          config = config,
+          question = inputText,
+          onQuestionChange = { inputText = it },
+          templatesButton = templatesButton,
+          isSending = isSending,
+          onShowMessage = onShowMessage,
+          onSend = { attachments ->
+            aiViewModel.sendMessage(inputText, config, assembledContext, templateField.text, contextDaysLimit, attachments)
+          },
+        )
       }
-
       AiConsultMode.WEB_AI -> {
         Column(
-          modifier =
-            Modifier.weight(1f)
-              .fillMaxWidth()
-              .verticalScroll(rememberScrollState())
-              .padding(horizontal = 16.dp)
-              .padding(bottom = 24.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp).padding(bottom = 24.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          // Editable placeholder prompt template card (clean, no long raw archive wall)
-          Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MedSurface,
-            shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-              Text(
-                "自定义提示词模板（占位符模式）",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MedTextPrimary,
-              )
-              PromptTemplateEditorBody(
-                templateField = templateField,
-                eventCount = assembledContext.eventCount,
-                onTemplateChange = { templateField = it },
-                onInsertPlaceholder = insertPlaceholderAtCursor,
-                onSaveDefault = { onSavePromptTemplate(templateField.text) },
-                onResetDefault = {
-                  onResetPromptTemplate()
-                  templateField = TextFieldValue(AppConfig.DEFAULT_AI_PROMPT_TEMPLATE)
-                },
-              )
-            }
-          }
-
-          // Question + Copy / Open actions
-          Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MedSurface,
-            shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Surface(shape = RoundedCornerShape(18.dp), color = MedSurface, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("这次想了解什么？", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
+                templatesButton()
+              }
               OutlinedTextField(
                 value = webQuestion,
                 onValueChange = { webQuestion = it },
-                label = { Text("本次补充提问（选填，将附在 Prompt 末尾）") },
-                placeholder = { Text("例如：结合我最近的用药和就诊记录，有哪些需要注意的事项？") },
+                placeholder = { Text("输入问题，或选择模板后填空") },
                 minLines = 2,
+                maxLines = 6,
                 modifier = Modifier.fillMaxWidth().testTag("web_ai_question_input"),
               )
-              Button(
-                onClick = {
-                  val rendered =
-                    TimelineContextBuilder.renderPrompt(
-                      template = templateField.text,
-                      context = assembledContext,
-                      userQuestion = webQuestion,
-                    )
-                  copyText(rendered, "已替换 {{个人健康档案}} 并复制完整 Prompt")
-                },
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MedRed),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("web_ai_copy_button"),
-              ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("一键复制完整 Prompt")
-              }
-              OutlinedButton(
-                onClick = {
-                  val targetUrl = config.resolvedWebAiUrl
-                  if (!UrlValidator.isValidHttpUrl(targetUrl)) {
-                    onShowMessage("尚未设置有效的自定义网页 AI 地址，请先去「我的」配置")
-                  } else {
-                    val rendered =
-                      TimelineContextBuilder.renderPrompt(
-                        template = templateField.text,
-                        context = assembledContext,
-                        userQuestion = webQuestion,
-                      )
-                    copyText(rendered, "已复制完整 Prompt，正在打开 ${config.resolvedWebAiLabel}")
-                    runCatching {
-                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-                    }.onFailure {
-                      onShowMessage("无法打开浏览器，请手动粘贴使用")
-                    }
-                  }
-                },
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MedBlue),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("web_ai_open_button"),
-              ) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = MedBlue, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("复制并打开 ${config.resolvedWebAiLabel}", color = MedBlue)
-              }
             }
           }
+          archiveCard()
+          Button(
+            onClick = {
+              val url = config.resolvedWebAiUrl
+              if (!UrlValidator.isValidHttpUrl(url)) {
+                onShowMessage("尚未设置有效的自定义网页 AI 地址，请先去「我的」配置")
+              } else {
+                copyText(renderWebPrompt(), "已复制完整内容，正在打开 ${config.resolvedWebAiLabel}")
+                try {
+                  context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: android.content.ActivityNotFoundException) {
+                  onShowMessage("无法打开浏览器，请手动粘贴使用")
+                }
+              }
+            },
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = MedRed),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("web_ai_open_button"),
+          ) {
+            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("复制并打开 ${config.resolvedWebAiLabel}")
+          }
+          Text("内容会复制到剪贴板，打开网页后需自行粘贴发送",
+            color = MedTextSecondary, style = MaterialTheme.typography.bodySmall)
+          OutlinedButton(
+            onClick = { copyText(renderWebPrompt(), "已复制完整内容") },
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MedBlue),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("web_ai_copy_button"),
+          ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = MedBlue, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("仅复制完整内容", color = MedBlue)
+          }
+          promptCard()
         }
       }
     }
+  }
+
+  preview?.let { text ->
+    AlertDialog(
+      onDismissRequest = { preview = null },
+      title = { Text("将复制的全文") },
+      text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState())) },
+      confirmButton = { TextButton(onClick = { preview = null }) { Text("关闭") } },
+    )
+  }
+
+  if (showTemplates) {
+    QuestionTemplatesDialog(
+      custom = config.customQuestionTemplates,
+      onSave = onSaveCustomQuestionTemplate,
+      onDelete = onDeleteCustomQuestionTemplate,
+      onSelect = { body ->
+        val draft = if (mode == AiConsultMode.WEB_AI) webQuestion else inputText
+        val updated = if (draft.isBlank()) body else "$draft\n$body"
+        if (mode == AiConsultMode.WEB_AI) webQuestion = updated else inputText = updated
+        showTemplates = false
+      },
+      onDismiss = { showTemplates = false },
+    )
   }
 
   if (showArchiveDetailDialog) {
@@ -679,7 +675,7 @@ fun AiConsultationScreen(
       title = { Text("尚未配置 AI 服务器接口", style = MaterialTheme.typography.titleMedium) },
       text = {
         Text(
-          "请先前往「我的 -> 配置 AI 接口」填写自建或兼容 OpenAI 的接口地址、Token 与模型名称，或直接切换为「网页 AI 快捷复制」模式。",
+          "请先前往「我的 -> 高级 -> AI 接口配置」填写自建或兼容 OpenAI 的接口地址、Token 与模型名称，或直接切换为「网页 AI 快捷复制」模式。",
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )
@@ -891,13 +887,13 @@ private fun HealthArchiveDetailDialog(
             Surface(
               onClick = { onToggleCategory(cat) },
               shape = RoundedCornerShape(10.dp),
-              color = if (sel) MedRedSoft else MedSurfaceMuted,
-              border = BorderStroke(1.dp, if (sel) MedRed else MedDivider),
+              color = if (sel) MedBlueSoft else MedSurfaceMuted,
+              border = BorderStroke(1.dp, if (sel) MedBlue else MedDivider),
             ) {
               Text(
                 text = if (sel) "✓ ${cat.label}" else cat.label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
-                color = if (sel) MedRed else MedTextSecondary,
+                color = if (sel) MedBlue else MedTextSecondary,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
               )
             }
@@ -950,7 +946,7 @@ private fun ChatMessageItem(
       shape =
         if (isUser) RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
         else RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
-      color = if (isUser) MedRed else MedSurface,
+      color = if (isUser) MedBlue else MedSurface,
       shadowElevation = if (isUser) 0.dp else 1.dp,
       modifier = Modifier.padding(start = if (isUser) 48.dp else 0.dp, end = if (isUser) 0.dp else 20.dp),
     ) {
@@ -1016,10 +1012,10 @@ private fun SessionHistoryDialog(
     onDismissRequest = onDismiss,
     containerColor = MedSurface,
     shape = RoundedCornerShape(24.dp),
-    title = { Text("历史问诊会话", style = MaterialTheme.typography.titleMedium) },
+    title = { Text("历史对话", style = MaterialTheme.typography.titleMedium) },
     text = {
       if (sessions.isEmpty()) {
-        Text("暂无历史问诊会话", style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
+        Text("暂无历史对话", style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
       } else {
         Column(
           modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
@@ -1030,7 +1026,7 @@ private fun SessionHistoryDialog(
             Surface(
               onClick = { onSelect(s.sessionId) },
               shape = RoundedCornerShape(14.dp),
-              color = if (selected) MedRedSoft else MedSurfaceMuted,
+              color = if (selected) MedBlueSoft else MedSurfaceMuted,
               modifier = Modifier.fillMaxWidth(),
             ) {
               Row(
@@ -1062,11 +1058,242 @@ private fun SessionHistoryDialog(
     },
     confirmButton = {
       Button(onClick = onNewSession, colors = ButtonDefaults.buttonColors(containerColor = MedRed)) {
-        Text("新建问诊")
+        Text("新建对话")
       }
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("关闭", color = MedTextSecondary) }
     },
   )
+}
+
+private val builtInQuestions = listOf(
+  QuestionTemplate("follow-up", "复诊前准备",
+    "我即将去【科室】复诊，结合我近期的用药和就诊记录，请帮我整理 3～5 个最应该向医生确认的问题，并指出我需要重点向医生反馈的变化：【近期症状或指标变化】"),
+  QuestionTemplate("report", "解读化验单 / 病历",
+    "请用通俗语言帮我解读这份【检查项目/病历】，重点说明异常指标可能的原因、是否需要尽快复查，以及结合我目前在服药品有哪些注意事项。"),
+  QuestionTemplate("reaction", "用药反应咨询",
+    "我最近服用【药品名称】后出现【不适表现/持续时间】，结合我的健康档案，请分析可能原因，说明什么情况需要立即停药或就医。"),
+  QuestionTemplate("symptoms", "整理症状给医生看",
+    "请帮我把下面情况整理成给医生看的简明病史摘要：主要不舒服是【症状】，持续了【多久】，诱因或规律是【补充说明】。"),
+)
+
+@Composable
+private fun QuestionTemplatesDialog(
+  custom: List<QuestionTemplate>,
+  onSave: (String, String) -> Unit,
+  onDelete: (String) -> Unit,
+  onSelect: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var creating by remember { mutableStateOf(false) }
+  var title by remember { mutableStateOf("") }
+  var body by remember { mutableStateOf("") }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(if (creating) "新建模板" else "提问模板") },
+    text = {
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (creating) {
+          OutlinedTextField(title, { title = it }, label = { Text("模板标题") }, singleLine = true)
+          OutlinedTextField(body, { body = it }, label = { Text("提问内容") }, minLines = 3)
+        } else {
+          Text("选中后插入输入框，可以继续修改。", color = MedTextSecondary)
+          for (template in builtInQuestions + custom) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              Surface(
+                onClick = { onSelect(template.body) },
+                color = MedSurfaceMuted,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                Text(template.title, Modifier.padding(14.dp), color = MedTextPrimary)
+              }
+              if (template !in builtInQuestions) {
+                IconButton(onClick = { onDelete(template.id) }) {
+                  Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除模板${template.title}", tint = MedTextSecondary)
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      if (creating) {
+        Button(
+          enabled = title.isNotBlank() && body.isNotBlank(),
+          onClick = {
+            onSave(title, body)
+            title = ""
+            body = ""
+            creating = false
+          },
+        ) { Text("保存模板") }
+      } else {
+        TextButton(onClick = { creating = true }) { Text("+ 新建模板", color = MedBlue) }
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = { if (creating) creating = false else onDismiss() }) { Text("取消", color = MedTextSecondary) }
+    },
+  )
+}
+
+@Composable
+private fun ServerInputBar(
+  config: AppConfig,
+  question: String,
+  onQuestionChange: (String) -> Unit,
+  templatesButton: @Composable () -> Unit,
+  isSending: Boolean,
+  onShowMessage: (String) -> Unit,
+  onSend: (List<ChatMediaAttachment>) -> Boolean,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val attachments = remember { mutableStateListOf<ChatMediaAttachment>() }
+  var preparing by remember { mutableStateOf(false) }
+  val recorder = remember { AudioNoteRecorder(context) }
+  var recording by remember { mutableStateOf(false) }
+
+  val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    if (uri != null) scope.launch {
+      preparing = true
+      MedicalImageProcessor.compressAndSave(context, uri)
+        .onSuccess { attachments.add(ChatMediaAttachment(ChatMediaType.IMAGE, it.localPath, "图片", "jpeg")) }
+        .onFailure { onShowMessage("图片处理失败，请重新选择") }
+      preparing = false
+    }
+  }
+  val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    if (uri != null) scope.launch {
+      preparing = true
+      val resolver = context.contentResolver
+      val file = File(context.cacheDir, "chat_${System.nanoTime()}.video")
+      try {
+        val format = withContext(Dispatchers.IO) {
+          val input = resolver.openInputStream(uri) ?: throw IOException("无法读取视频")
+          input.use { source -> file.outputStream().use { source.copyTo(it) } }
+          resolver.getType(uri)?.substringAfter('/') ?: "mp4"
+        }
+        attachments.add(ChatMediaAttachment(ChatMediaType.VIDEO, file.path, "视频", format))
+      } catch (_: IOException) {
+        onShowMessage("视频读取失败，请检查可用空间或重新选择")
+      } finally {
+        if (attachments.none { it.localPath == file.path }) file.delete()
+        preparing = false
+      }
+    }
+  }
+  val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted) {
+      recorder.startRecording()
+        .onSuccess { recording = true }
+        .onFailure { onShowMessage("无法开始录音，请检查麦克风") }
+    } else {
+      onShowMessage("请允许麦克风权限后再录音")
+    }
+  }
+  val stopRecording = {
+    val seconds = recorder.stopRecordingAndGetDurationSec()
+    val file = File(requireNotNull(recorder.currentFilePath))
+    recording = false
+    if (file.length() > 0) {
+      attachments.add(ChatMediaAttachment(ChatMediaType.AUDIO, file.path, "录音 ${seconds} 秒", file.extension))
+    } else {
+      file.delete()
+      onShowMessage("未录到声音，请重新录音")
+    }
+  }
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  DisposableEffect(lifecycle) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP && recording) stopRecording()
+    }
+    lifecycle.addObserver(observer)
+    onDispose {
+      lifecycle.removeObserver(observer)
+      if (recording) recorder.cancelAndDelete()
+      attachments.forEach { File(it.localPath).delete() }
+    }
+  }
+
+  Surface(color = MedSurface, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        templatesButton()
+        Spacer(Modifier.weight(1f))
+        for (type in ChatMediaType.entries) {
+          val supported = type.supportedBy(config)
+          val (icon, label) = when (type) {
+            ChatMediaType.IMAGE -> Icons.Rounded.Image to "添加图片"
+            ChatMediaType.AUDIO -> if (recording) Icons.Rounded.Stop to "停止录音" else Icons.Rounded.Mic to "开始录音"
+            ChatMediaType.VIDEO -> Icons.Rounded.Videocam to "添加视频"
+          }
+          IconButton(
+            modifier = Modifier.testTag("ai_attach_${type.name.lowercase()}"),
+            enabled = !preparing && (!recording || type == ChatMediaType.AUDIO),
+            onClick = {
+              if (!supported) onShowMessage(MEDIA_CAPABILITY_HINT)
+              else when (type) {
+                ChatMediaType.IMAGE -> imagePicker.launch("image/*")
+                ChatMediaType.AUDIO -> if (recording) stopRecording() else permission.launch(Manifest.permission.RECORD_AUDIO)
+                ChatMediaType.VIDEO -> videoPicker.launch("video/*")
+              }
+            },
+          ) {
+            Icon(icon, contentDescription = label, tint = if (supported) MedBlue else MedTextSecondary.copy(alpha = 0.4f))
+          }
+        }
+      }
+      if (recording || preparing) {
+        Text(if (recording) "正在录音，点击停止后添加" else "正在处理附件…", color = MedBlue, style = MaterialTheme.typography.bodySmall)
+      }
+      if (attachments.isNotEmpty()) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(attachments, key = { it.localPath }) { attachment ->
+            Surface(
+              onClick = {
+                attachments.remove(attachment)
+                File(attachment.localPath).delete()
+              },
+              color = MedBlueSoft,
+              shape = CircleShape,
+            ) {
+              Text("${attachment.displayName}  ×", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                color = MedBlue, style = MaterialTheme.typography.labelMedium)
+            }
+          }
+        }
+      }
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+          value = question,
+          onValueChange = onQuestionChange,
+          placeholder = { Text("描述症状或提问…") },
+          maxLines = 3,
+          shape = RoundedCornerShape(22.dp),
+          modifier = Modifier.weight(1f).testTag("ai_chat_input"),
+        )
+        val canSend = question.isNotBlank() && !isSending && !recording && !preparing
+        Surface(
+          enabled = canSend,
+          onClick = {
+            if (onSend(attachments.toList())) {
+              attachments.clear()
+              onQuestionChange("")
+            }
+          },
+          shape = CircleShape,
+          color = if (canSend) MedRed else MedDivider,
+          modifier = Modifier.size(48.dp).testTag("ai_send_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送问题", tint = Color.White, modifier = Modifier.size(20.dp))
+          }
+        }
+      }
+    }
+  }
 }

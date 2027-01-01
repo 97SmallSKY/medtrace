@@ -5,12 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.net.Uri
 import android.util.Base64
 import com.example.data.config.AppConfig
 import com.example.data.config.UrlValidator
 import com.example.data.logging.DiagnosticLogger
 import com.example.data.logging.LogTag
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -46,9 +49,31 @@ data class OcrVisitResult(
   val rawSummary: String,
 )
 
+enum class ChatMediaType {
+  IMAGE, AUDIO, VIDEO;
+
+  fun supportedBy(config: AppConfig) = when (this) {
+    IMAGE -> config.aiSupportsImage
+    AUDIO -> config.aiSupportsAudio
+    VIDEO -> config.aiSupportsVideo
+  }
+}
+
+const val MEDIA_CAPABILITY_HINT = "当前模型未开启该能力，请前往「我的 -> 高级 -> AI 接口配置」勾选"
+
+data class ChatMediaAttachment(
+  val type: ChatMediaType,
+  val localPath: String,
+  val displayName: String,
+  val format: String,
+)
+
+internal data class ChatMediaData(val base64: String = "", val jpegFrames: List<String> = emptyList())
+
 data class ChatPayloadMessage(
   val role: String, // "system" | "user" | "assistant"
   val content: String,
+  val attachments: List<ChatMediaAttachment> = emptyList(),
 )
 
 /**
@@ -424,9 +449,84 @@ object AiOcrClient {
 }
 
 /**
- * 自建 OpenAI 兼容对话客户端（用于 Screen 07 AI 问诊）。
+ * AI 助手通过自建接口发送对话和附件。
  */
 object AiChatClient {
+  internal fun buildChatRequestBody(
+    model: String,
+    messages: List<ChatPayloadMessage>,
+    media: Map<ChatMediaAttachment, ChatMediaData> = emptyMap(),
+  ): JSONObject {
+    val turns = JSONArray()
+    for (message in messages) {
+      val turn = JSONObject().put("role", message.role)
+      turns.put(turn)
+      if (message.attachments.isEmpty()) {
+        turn.put("content", message.content)
+        continue
+      }
+
+      val parts = JSONArray().put(JSONObject().put("type", "text").put("text", message.content))
+      fun addUrl(type: String, mime: String, data: String) {
+        parts.put(JSONObject().put("type", type).put(type, JSONObject().put("url", "data:$mime;base64,$data")))
+      }
+      for (attachment in message.attachments) {
+        val data = media.getValue(attachment)
+        when (attachment.type) {
+          ChatMediaType.IMAGE -> addUrl("image_url", "image/jpeg", data.base64)
+          ChatMediaType.AUDIO -> {
+            val audio = JSONObject().put("data", data.base64).put("format", attachment.format)
+            parts.put(JSONObject().put("type", "input_audio").put("input_audio", audio))
+          }
+          ChatMediaType.VIDEO -> if (data.jpegFrames.isNotEmpty()) {
+            data.jpegFrames.forEach { addUrl("image_url", "image/jpeg", it) }
+          } else {
+            addUrl("video_url", "video/${attachment.format}", data.base64)
+          }
+        }
+      }
+      turn.put("content", parts)
+    }
+    return JSONObject().put("model", model.trim()).put("temperature", 0.4).put("messages", turns)
+  }
+
+  internal fun readMedia(attachment: ChatMediaAttachment): ChatMediaData {
+    val file = File(attachment.localPath)
+    if (attachment.type == ChatMediaType.VIDEO) {
+      val frames = mutableListOf<String>()
+      val retriever = MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(file.absolutePath)
+        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        val frameCount = if (durationMs > 0) 4 else 1
+        for (index in 0 until frameCount) {
+          val timeUs = durationMs * 1000L * index / frameCount
+          val option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+          val frame = if (Build.VERSION.SDK_INT >= 27) {
+            retriever.getScaledFrameAtTime(timeUs, option, 768, 768)
+          } else {
+            val raw = retriever.getFrameAtTime(timeUs, option) ?: continue
+            val scale = minOf(1f, 768f / maxOf(raw.width, raw.height))
+            Bitmap.createScaledBitmap(raw, (raw.width * scale).toInt(), (raw.height * scale).toInt(), true)
+              .also { if (it !== raw) raw.recycle() }
+          } ?: continue
+          val bytes = ByteArrayOutputStream()
+          if (frame.compress(Bitmap.CompressFormat.JPEG, 80, bytes)) {
+            frames.add(Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+          }
+          frame.recycle()
+        }
+      } catch (_: RuntimeException) {
+        // Android 无法解码时保留已取得的帧，无帧时仅允许小视频直传。
+      } finally {
+        retriever.release()
+      }
+      if (frames.isNotEmpty()) return ChatMediaData(jpegFrames = frames.distinct())
+      require(file.length() <= 8L * 1024 * 1024) { "无法提取视频画面，原视频超过 8 MB，请选择较短的视频" }
+    }
+    return ChatMediaData(Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
+  }
+
   suspend fun sendChat(
     config: AppConfig,
     messages: List<ChatPayloadMessage>,
@@ -436,20 +536,11 @@ object AiChatClient {
         if (!config.isAiConfigured) {
           throw IllegalStateException("尚未配置 AI 服务器接口")
         }
-        val msgArray = JSONArray()
-        messages.forEach { msg ->
-          msgArray.put(
-            JSONObject()
-              .put("role", msg.role)
-              .put("content", msg.content)
-          )
+        val media = messages.flatMap { it.attachments }.associateWith { attachment ->
+          require(attachment.type.supportedBy(config)) { MEDIA_CAPABILITY_HINT }
+          readMedia(attachment)
         }
-        val payload =
-          JSONObject()
-            .put("model", config.aiModel.trim())
-            .put("temperature", 0.4)
-            .put("messages", msgArray)
-            .toString()
+        val payload = buildChatRequestBody(config.aiModel, messages, media).toString()
 
         val endpoint = resolveChatEndpoint(config.aiBaseUrl)
         val startMs = System.currentTimeMillis()

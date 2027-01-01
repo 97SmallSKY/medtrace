@@ -258,14 +258,25 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     _reminderFeedback.value = ReminderScheduler.scheduleTestOverdueAlarm(app).message
   }
 
-  fun saveAiConfig(baseUrl: String, tokenInput: String?, model: String, provider: String? = null) {
+  fun saveCustomQuestionTemplate(title: String, body: String) {
+    viewModelScope.launch { configStore.saveCustomQuestionTemplate(title.trim(), body.trim()) }
+  }
+
+  fun deleteCustomQuestionTemplate(id: String) {
+    viewModelScope.launch { configStore.deleteCustomQuestionTemplate(id) }
+  }
+
+  fun saveAiConfig(
+    baseUrl: String, tokenInput: String?, model: String, provider: String?,
+    supportsImage: Boolean, supportsAudio: Boolean, supportsVideo: Boolean,
+  ) {
     val cleanUrl = UrlValidator.normalizeBaseUrl(baseUrl)
     if (cleanUrl.isNotEmpty() && !UrlValidator.isValidHttpUrl(cleanUrl)) {
       _feedbackMessage.value = "请输入合法的 http:// 或 https:// 服务器地址"
       return
     }
     viewModelScope.launch {
-      configStore.updateAiConfig(cleanUrl, tokenInput, model, provider)
+      configStore.updateAiConfig(cleanUrl, tokenInput, model, provider, supportsImage, supportsAudio, supportsVideo)
       _aiTestState.value = TestBadgeState.Idle
       DiagnosticLogger.info(LogTag.AI, "更新 AI 接口配置: provider=${provider ?: "auto"}, baseUrl=$cleanUrl, model=$model")
       _feedbackMessage.value = "已加密保存 AI 接口配置"

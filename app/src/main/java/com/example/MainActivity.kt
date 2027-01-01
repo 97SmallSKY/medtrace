@@ -314,7 +314,7 @@ private fun MedTraceRootApp(
             aiReportSummary = summary
             subScreen = SubScreen.NONE
             currentTab = MainTab.AI
-            viewModel.showMessage("已携带「${summary.rangeLabel}」依从率 ${summary.formattedRate} 报告跳转 AI 问诊")
+            viewModel.showMessage("已携带「${summary.rangeLabel}」依从率 ${summary.formattedRate} 报告跳转 AI 助手")
           },
           onAddVital = viewModel::addVitalRecord,
           onShowMessage = viewModel::showMessage,
@@ -424,6 +424,8 @@ private fun MedTraceRootApp(
                 },
                 onClearReportSummary = { aiReportSummary = null },
                 onSavePromptTemplate = settingsViewModel::saveAiPromptTemplate,
+                onSaveCustomQuestionTemplate = settingsViewModel::saveCustomQuestionTemplate,
+                onDeleteCustomQuestionTemplate = settingsViewModel::deleteCustomQuestionTemplate,
                 onResetPromptTemplate = settingsViewModel::resetAiPromptTemplate,
                 onSaveAiAdvice = viewModel::saveAiAdviceFromChat,
                 onOpenSettings = { currentTab = MainTab.PROFILE },
@@ -465,7 +467,7 @@ private fun MedTraceRootApp(
       title = { Text("尚未配置 AI 服务器接口", style = MaterialTheme.typography.titleMedium) },
       text = {
         Text(
-          "医嘱「录音转文字」需要调用你的 OpenAI 兼容语音转写接口（/v1/audio/transcriptions）。请先前往「我的 -> 配置 AI 接口」完成设置。",
+          "医嘱「录音转文字」需要调用你的 OpenAI 兼容语音转写接口（/v1/audio/transcriptions）。请先前往「我的 -> 高级 -> AI 接口配置」完成设置。",
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )

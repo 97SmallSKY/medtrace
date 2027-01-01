@@ -51,7 +51,7 @@ fun AiPreviewTab(uiState: TodayUiState, modifier: Modifier = Modifier) {
     modifier = modifier.fillMaxSize().background(MedBg).padding(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    Text("AI 问诊", style = MaterialTheme.typography.headlineLarge, color = MedTextPrimary)
+    Text("AI 助手", style = MaterialTheme.typography.headlineLarge, color = MedTextPrimary)
     Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(22.dp),
@@ -67,7 +67,7 @@ fun AiPreviewTab(uiState: TodayUiState, modifier: Modifier = Modifier) {
             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MedBlue)
           }
           Column {
-            Text("双模式 AI 问诊准备中", style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
+            Text("双模式 AI 助手准备中", style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
             Text("严格走自建接口，未配置时弹窗引导设置", style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
           }
         }

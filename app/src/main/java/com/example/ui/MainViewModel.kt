@@ -805,7 +805,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   fun saveAiAdviceFromChat(
     questionSummary: String,
     adviceBody: String,
-    sourceLabel: String = "AI 问诊",
+    sourceLabel: String = "AI 助手",
   ) {
     viewModelScope.launch {
       repository.addAiAdvice(

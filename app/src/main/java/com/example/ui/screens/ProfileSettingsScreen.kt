@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,9 +21,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
@@ -40,6 +43,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,189 +113,365 @@ fun ProfileSettingsScreen(
   val config = settingsState.config
   val logSnapshot = settingsState.logSnapshot
 
+  var advanced by rememberSaveable { mutableStateOf(false) }
+  BackHandler(enabled = advanced) { advanced = false }
+  val homeList = rememberLazyListState()
   LazyColumn(
+    state = if (advanced) rememberLazyListState() else homeList,
     modifier = modifier.fillMaxSize().background(MedBg),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 28.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
     item(key = "profile_header", contentType = "header") {
-      Text(
-        text = "我的",
-        style = MaterialTheme.typography.headlineLarge,
-        color = MedTextPrimary,
-        modifier = Modifier.padding(bottom = 2.dp),
-      )
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        if (advanced) {
+          IconButton(onClick = { advanced = false }) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回我的", tint = MedTextPrimary)
+          }
+        }
+        Text(if (advanced) "高级" else "我的", style = MaterialTheme.typography.headlineLarge, color = MedTextPrimary)
+      }
     }
 
-    // 1. Google 账号卡片（内置 Web Client ID；未登录点击整卡直接登录；已登录为 徽章 → 姓名 → 邮箱 + 右侧切换/退出）
-    item(key = "google_account_card", contentType = "card") {
-      val launchGoogleSignIn = {
-        val activity = context.findActivity()
-        if (activity != null) {
-          settingsViewModel.signInWithGoogle(activity)
-        } else {
-          onShowMessage("当前环境无法发起登录弹窗")
+    if (!advanced) {
+      item(key = "reminder_permissions_card", contentType = "card") {
+        SettingsSectionCard(Icons.Rounded.NotificationsNone, "提醒状态与响铃测试") {
+          val health = settingsState.reminderHealth
+          var details by rememberSaveable(health) { mutableStateOf(!health.isCoreReminderReady) }
+          val missing = health.missingCoreItems
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              if (missing.isEmpty()) "通知和精确闹钟已就绪" else "待开启 · ${missing.joinToString("、")}",
+              modifier = Modifier.weight(1f),
+              color = if (missing.isEmpty()) MedGreenDark else MedAmberDark,
+              style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(onClick = { details = !details }) {
+              Text(if (details) "收起" else "权限详情", color = MedBlue)
+            }
+          }
+          if (details) {
+            SettingsStatusRow(
+              label = "通知总开关",
+              isPositive = health.notificationPermissionGranted && health.notificationsEnabled,
+              positiveText = "已开启",
+              negativeText = "去开启",
+              onClick = { ReminderScheduler.openNotificationSettings(context) },
+              testTag = "settings_notif_perm_row",
+            )
+            HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+            SettingsStatusRow(
+              label = "提醒通知渠道",
+              isPositive = health.regularChannelEnabled && health.overdueChannelEnabled,
+              positiveText = "均已开启",
+              negativeText = "去开启",
+              onClick = { ReminderScheduler.openNotificationSettings(context) },
+              testTag = "settings_channels_row",
+            )
+            Text(
+              "常规提醒${if (health.regularChannelEnabled) "已开" else "已关"} · 超时响铃${if (health.overdueChannelEnabled) "已开" else "已关"}",
+              style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
+            )
+            HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+            SettingsStatusRow(
+              label = "精确闹钟",
+              isPositive = health.canScheduleExactAlarms,
+              positiveText = "已开启",
+              negativeText = "去开启",
+              onClick = { ReminderScheduler.openExactAlarmSettings(context) },
+              testTag = "settings_exact_alarm_row",
+            )
+            HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+            SettingsStatusRow(
+              label = "锁屏全屏响铃",
+              isPositive = health.canUseFullScreenIntent,
+              positiveText = "已开启",
+              negativeText = "去开启",
+              onClick = { ReminderScheduler.openFullScreenIntentSettings(context) },
+              testTag = "settings_fullscreen_alarm_row",
+            )
+            HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+            SettingsStatusRow(
+              label = "后台电池优化",
+              isPositive = health.ignoringBatteryOptimizations,
+              positiveText = "不受限制",
+              negativeText = "去设置",
+              onClick = { ReminderScheduler.openBatteryOptimizationSettings(context) },
+              testTag = "settings_battery_row",
+            )
+            if (!health.ignoringBatteryOptimizations) {
+              Text(
+                "点击「去设置」，在「允许后台使用」中选择「不受限制」。",
+                style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
+              )
+            }
+            TextButton(onClick = { ReminderScheduler.openAppDetailsSettings(context) }) {
+              Text("打开应用信息", color = MedBlue)
+            }
+            HorizontalDivider(color = MedDivider)
+          }
+          val sync = settingsState.reminderSync
+          SettingsValueRow(
+            label = "本地定时提醒",
+            value = "重新同步",
+            onClick = settingsViewModel::syncLocalReminders,
+            testTag = "settings_sync_alarms_row",
+          )
+          Text(
+            sync?.message ?: "正在检查提醒安排",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (!health.canScheduleExactAlarms || (sync?.inexactCount ?: 0) > 0) MedAmberDark else MedTextSecondary,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = settingsViewModel::runTestNotification, modifier = Modifier.weight(1f),
+              contentPadding = PaddingValues(horizontal = 4.dp)) { Text("立即测试通知", color = MedBlue) }
+            OutlinedButton(onClick = settingsViewModel::scheduleTestOverdueAlarm, modifier = Modifier.weight(1f),
+              contentPadding = PaddingValues(horizontal = 4.dp)) { Text("15 秒后测试响铃", color = MedBlue) }
+          }
+          if (settingsState.reminderFeedback.isNotEmpty()) {
+            Text(settingsState.reminderFeedback, color = MedTextPrimary, style = MaterialTheme.typography.bodyMedium)
+          }
         }
       }
 
-      if (!config.googleSignedIn) {
-        Surface(
-          onClick = { if (!settingsState.isSigningIn) launchGoogleSignIn() },
-          shape = RoundedCornerShape(22.dp),
-          color = MedSurface,
-          shadowElevation = 2.dp,
-          modifier = Modifier.fillMaxWidth().testTag("profile_google_card_signed_out"),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            Box(
-              modifier = Modifier.size(56.dp).clip(CircleShape).background(MedRedSoft),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Person,
-                contentDescription = "未登录",
-                tint = MedRed,
-                modifier = Modifier.size(28.dp),
-              )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(
-                text = "未登录 Google 账号",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MedTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = "点击此卡片使用 Google 账号登录",
-                style = MaterialTheme.typography.bodySmall,
-                color = MedTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            if (settingsState.isSigningIn) {
-              CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = MedBlue)
+      item(key = "google_account_card", contentType = "card") {
+        SettingsSectionCard(Icons.Rounded.Person, "账号与数据备份") {
+          val launchGoogleSignIn = {
+            val activity = context.findActivity()
+            if (activity != null) {
+              settingsViewModel.signInWithGoogle(activity)
             } else {
-              Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "点击登录 Google 账号",
-                tint = MedTextTertiary,
-                modifier = Modifier.size(22.dp),
-              )
+              onShowMessage("当前环境无法发起登录弹窗")
             }
           }
-        }
-      } else {
-        Surface(
-          shape = RoundedCornerShape(22.dp),
-          color = MedSurface,
-          shadowElevation = 2.dp,
-          modifier = Modifier.fillMaxWidth().testTag("profile_google_card_signed_in"),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            Box(
-              modifier = Modifier.size(58.dp).clip(CircleShape).background(MedRedSoft),
-              contentAlignment = Alignment.Center,
+          if (!config.googleSignedIn) {
+            Surface(
+              onClick = { if (!settingsState.isSigningIn) launchGoogleSignIn() },
+              shape = RoundedCornerShape(22.dp),
+              color = MedSurface,
+              modifier = Modifier.fillMaxWidth().testTag("profile_google_card_signed_out"),
             ) {
-              if (config.googleAvatarUrl.isNotBlank()) {
-                AsyncImage(
-                  model = config.googleAvatarUrl,
-                  contentDescription = "Google 账号头像",
-                  contentScale = ContentScale.Crop,
-                  modifier = Modifier.fillMaxSize(),
-                )
-              } else {
-                Text(
-                  text = config.googleDisplayName.take(1).uppercase().ifBlank { "G" },
-                  style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                  color = MedRed,
-                )
-              }
-            }
-
-            // 垂直顺序严格为：Google 账号 徽章 → 用户姓名 → 邮箱
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-              Surface(shape = CircleShape, color = MedBlueSoft) {
-                Text(
-                  text = "Google 账号",
-                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                  color = MedBlue,
-                  maxLines = 1,
-                  softWrap = false,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-              }
-              Text(
-                text = config.googleDisplayName.ifBlank { "Google 用户" },
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MedTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = config.googleEmail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MedTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-
-            // 右侧简洁的「切换账号」与「退出登录」操作入口
-            if (settingsState.isSigningIn) {
-              CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = MedBlue)
-            } else {
-              Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
               ) {
-                Surface(
-                  onClick = { launchGoogleSignIn() },
-                  shape = RoundedCornerShape(10.dp),
-                  color = MedBlueSoft,
-                  modifier = Modifier.minimumInteractiveComponentSize().testTag("profile_google_switch_button"),
+                Box(
+                  modifier = Modifier.size(56.dp).clip(CircleShape).background(MedBlueSoft),
+                  contentAlignment = Alignment.Center,
                 ) {
-                  Text(
-                    text = "切换账号",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MedBlue,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                  Icon(
+                    imageVector = Icons.Rounded.Person,
+                    contentDescription = "未登录",
+                    tint = MedBlue,
+                    modifier = Modifier.size(28.dp),
                   )
                 }
-                Surface(
-                  onClick = { settingsViewModel.signOutGoogle() },
-                  shape = RoundedCornerShape(10.dp),
-                  color = MedSurfaceMuted,
-                  modifier = Modifier.minimumInteractiveComponentSize().testTag("profile_google_signout_button"),
-                ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                   Text(
-                    text = "退出登录",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    text = "未登录 Google 账号",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MedTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "点击此卡片使用 Google 账号登录",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MedTextSecondary,
                     maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                if (settingsState.isSigningIn) {
+                  CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = MedBlue)
+                } else {
+                  Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "点击登录 Google 账号",
+                    tint = MedTextTertiary,
+                    modifier = Modifier.size(22.dp),
                   )
                 }
               }
             }
+          } else {
+            Surface(
+              shape = RoundedCornerShape(22.dp),
+              color = MedSurface,
+              modifier = Modifier.fillMaxWidth().testTag("profile_google_card_signed_in"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                Box(
+                  modifier = Modifier.size(58.dp).clip(CircleShape).background(MedBlueSoft),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  if (config.googleAvatarUrl.isNotBlank()) {
+                    AsyncImage(
+                      model = config.googleAvatarUrl,
+                      contentDescription = "Google 账号头像",
+                      contentScale = ContentScale.Crop,
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                  } else {
+                    Text(
+                      text = config.googleDisplayName.take(1).uppercase().ifBlank { "G" },
+                      style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                      color = MedBlue,
+                    )
+                  }
+                }
+                // 垂直顺序严格为：Google 账号 徽章 → 用户姓名 → 邮箱
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                  Surface(shape = CircleShape, color = MedBlueSoft) {
+                    Text(
+                      text = "Google 账号",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                      color = MedBlue,
+                      maxLines = 1,
+                      softWrap = false,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                  }
+                  Text(
+                    text = config.googleDisplayName.ifBlank { "Google 用户" },
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MedTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = config.googleEmail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MedTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                // 右侧简洁的「切换账号」与「退出登录」操作入口
+                if (settingsState.isSigningIn) {
+                  CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = MedBlue)
+                } else {
+                  Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                  ) {
+                    Surface(
+                      onClick = { launchGoogleSignIn() },
+                      shape = RoundedCornerShape(10.dp),
+                      color = MedBlueSoft,
+                      modifier = Modifier.minimumInteractiveComponentSize().testTag("profile_google_switch_button"),
+                    ) {
+                      Text(
+                        text = "切换账号",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MedBlue,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                      )
+                    }
+                    Surface(
+                      onClick = { settingsViewModel.signOutGoogle() },
+                      shape = RoundedCornerShape(10.dp),
+                      color = MedSurfaceMuted,
+                      modifier = Modifier.minimumInteractiveComponentSize().testTag("profile_google_signout_button"),
+                    ) {
+                      Text(
+                        text = "退出登录",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MedTextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+          HorizontalDivider(color = MedDivider)
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            val configured = config.isSyncServerConfigured
+            Text(
+              when {
+                !configured -> "云端备份未配置"
+                config.syncEnabled -> "云端自动备份已开启"
+                else -> "云端备份 · 手动"
+              },
+              modifier = Modifier.weight(1f), color = MedTextPrimary, style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(
+              onClick = {
+                if (configured) settingsViewModel.pushCloudBackupManual() else advanced = true
+              },
+              enabled = settingsState.backupState != TestBadgeState.Testing,
+              modifier = Modifier.testTag("settings_backup_now"),
+            ) {
+              Text(when {
+                !configured -> "去高级配置"
+                settingsState.backupState == TestBadgeState.Testing -> "同步中…"
+                else -> "立即同步"
+              }, color = MedBlue)
+            }
+          }
+          if (settingsState.backupState is TestBadgeState.Error) TestStatusBanner(settingsState.backupState)
+        }
+      }
+
+      item(key = "auto_update_card", contentType = "card") {
+        SettingsSectionCard(
+          icon = Icons.Rounded.Update,
+          title = "网页 AI 与应用更新",
+        ) {
+          SettingsValueRow(
+            label = "网页 AI 默认目标",
+            value = config.resolvedWebAiLabel,
+            onClick = { showWebAiDialog = true },
+            testTag = "settings_web_ai_row",
+          )
+          HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
+          SettingsValueRow(
+            label = "当前版本",
+            value = "v${settingsState.currentVersionName}",
+            onClick = { settingsViewModel.checkForUpdates() },
+            testTag = "settings_check_update_row",
+          )
+
+          Spacer(modifier = Modifier.height(6.dp))
+          UpdateActionBanner(
+            updateState = settingsState.updateState,
+            onCheck = { settingsViewModel.checkForUpdates() },
+            onOpenDialog = settingsViewModel::openUpdateDialog,
+          )
+        }
+      }
+      item(key = "advanced_entry", contentType = "card") {
+        Surface(
+          onClick = { advanced = true },
+          shape = RoundedCornerShape(22.dp),
+          color = MedSurface,
+          shadowElevation = 2.dp,
+          modifier = Modifier.fillMaxWidth().testTag("settings_advanced_entry"),
+        ) {
+          Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text("高级", style = MaterialTheme.typography.titleMedium, color = MedTextPrimary)
+              Text("AI 接口与多模态、病历图床、云同步配置、JSON 导入导出与诊断日志",
+                style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MedTextSecondary)
           }
         }
       }
+      return@LazyColumn
     }
 
-    // 1.5 导入 / 导出配置（JSON 一键配置）
     item(key = "json_config_card", contentType = "card") {
       Surface(
         onClick = { showJsonConfigDialog = true },
@@ -338,7 +520,6 @@ fun ProfileSettingsScreen(
       }
     }
 
-    // 2. AI 接口配置
     item(key = "ai_config_card", contentType = "card") {
       SettingsSectionCard(
         icon = Icons.Rounded.AutoAwesome,
@@ -375,17 +556,9 @@ fun ProfileSettingsScreen(
           },
           testTag = "settings_ai_model_row",
         )
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        SettingsValueRow(
-          label = "网页 AI 默认目标",
-          value = config.resolvedWebAiLabel,
-          onClick = { showWebAiDialog = true },
-          testTag = "settings_web_ai_row",
-        )
       }
     }
 
-    // 3. 病历图片存储
     item(key = "image_server_card", contentType = "card") {
       SettingsSectionCard(
         icon = Icons.Rounded.Dns,
@@ -415,7 +588,6 @@ fun ProfileSettingsScreen(
       }
     }
 
-    // 3.5 云端数据备份与同步
     item(key = "sync_server_card", contentType = "card") {
       SettingsSectionCard(
         icon = Icons.Rounded.Sync,
@@ -462,7 +634,7 @@ fun ProfileSettingsScreen(
             colors =
               SwitchDefaults.colors(
                 checkedThumbColor = MedSurface,
-                checkedTrackColor = MedRed,
+                checkedTrackColor = MedBlue,
                 uncheckedThumbColor = MedSurface,
                 uncheckedTrackColor = MedEmptySlot,
               ),
@@ -490,7 +662,6 @@ fun ProfileSettingsScreen(
       }
     }
 
-    // 3.8 诊断与日志同步
     item(key = "diagnostic_log_card", contentType = "card") {
       SettingsSectionCard(
         icon = Icons.Rounded.BugReport,
@@ -531,7 +702,7 @@ fun ProfileSettingsScreen(
             colors =
               SwitchDefaults.colors(
                 checkedThumbColor = MedSurface,
-                checkedTrackColor = MedRed,
+                checkedTrackColor = MedBlue,
                 uncheckedThumbColor = MedSurface,
                 uncheckedTrackColor = MedEmptySlot,
               ),
@@ -592,124 +763,13 @@ fun ProfileSettingsScreen(
       }
     }
 
-    // 4. 提醒权限
-    item(key = "reminder_permissions_card", contentType = "card") {
-      SettingsSectionCard(
-        icon = Icons.Rounded.NotificationsNone,
-        title = "提醒权限",
-      ) {
-        val health = settingsState.reminderHealth
-        SettingsStatusRow(
-          label = "通知总开关",
-          isPositive = health.notificationPermissionGranted && health.notificationsEnabled,
-          positiveText = "已开启",
-          negativeText = "去开启",
-          onClick = { ReminderScheduler.openNotificationSettings(context) },
-          testTag = "settings_notif_perm_row",
-        )
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        SettingsStatusRow(
-          label = "提醒通知渠道",
-          isPositive = health.regularChannelEnabled && health.overdueChannelEnabled,
-          positiveText = "均已开启",
-          negativeText = "去开启",
-          onClick = { ReminderScheduler.openNotificationSettings(context) },
-          testTag = "settings_channels_row",
-        )
-        Text(
-          "常规提醒${if (health.regularChannelEnabled) "已开" else "已关"} · 超时响铃${if (health.overdueChannelEnabled) "已开" else "已关"}",
-          style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
-        )
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        SettingsStatusRow(
-          label = "精确闹钟",
-          isPositive = health.canScheduleExactAlarms,
-          positiveText = "已开启",
-          negativeText = "去开启",
-          onClick = { ReminderScheduler.openExactAlarmSettings(context) },
-          testTag = "settings_exact_alarm_row",
-        )
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        SettingsStatusRow(
-          label = "锁屏全屏响铃",
-          isPositive = health.canUseFullScreenIntent,
-          positiveText = "已开启",
-          negativeText = "去开启",
-          onClick = { ReminderScheduler.openFullScreenIntentSettings(context) },
-          testTag = "settings_fullscreen_alarm_row",
-        )
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        SettingsStatusRow(
-          label = "后台电池优化",
-          isPositive = health.ignoringBatteryOptimizations,
-          positiveText = "不受限制",
-          negativeText = "去设置",
-          onClick = { ReminderScheduler.openBatteryOptimizationSettings(context) },
-          testTag = "settings_battery_row",
-        )
-        if (!health.ignoringBatteryOptimizations) {
-          Text(
-            "点「去设置」一键允许不受限制；若进入系统电池页，请点击「允许后台使用」文字进入二级页选择「不受限制」",
-            style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
-          )
-        }
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        val sync = settingsState.reminderSync
-        SettingsValueRow(
-          label = "本地定时提醒",
-          value = "重新同步",
-          onClick = settingsViewModel::syncLocalReminders,
-          testTag = "settings_sync_alarms_row",
-        )
-        Text(
-          sync?.message ?: "正在检查提醒安排",
-          style = MaterialTheme.typography.bodyMedium,
-          color = if (!health.canScheduleExactAlarms || (sync?.inexactCount ?: 0) > 0) MedAmberDark else MedTextSecondary,
-        )
-        Text(
-          "若锁屏仍被拦截，请在应用信息里开启「应用自启动」，并在「应用的电池使用情况」中点击「允许后台使用」文字选择「不受限制」。",
-          style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
-        )
-        OutlinedButton(onClick = { ReminderScheduler.openAppDetailsSettings(context) }, modifier = Modifier.fillMaxWidth()) {
-          Text("打开应用信息")
-        }
-        OutlinedButton(onClick = settingsViewModel::runTestNotification, modifier = Modifier.fillMaxWidth()) {
-          Text("立即测试通知")
-        }
-        OutlinedButton(onClick = settingsViewModel::scheduleTestOverdueAlarm, modifier = Modifier.fillMaxWidth()) {
-          Text("15 秒后测试响铃")
-        }
-        if (settingsState.reminderFeedback.isNotEmpty()) {
-          Text(settingsState.reminderFeedback, color = MedTextPrimary, style = MaterialTheme.typography.bodyMedium)
-        }
-      }
-    }
-
-    // 5. 自动更新（GitHub Releases）
-    item(key = "auto_update_card", contentType = "card") {
-      SettingsSectionCard(
-        icon = Icons.Rounded.Update,
-        title = "自动更新",
-      ) {
+    item(key = "github_repo_card", contentType = "card") {
+      SettingsSectionCard(Icons.Rounded.Update, "应用更新来源") {
         SettingsValueRow(
           label = "GitHub 仓库",
           value = config.githubRepo,
           onClick = { showGithubRepoDialog = true },
           testTag = "settings_github_repo_row",
-        )
-        HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
-        SettingsValueRow(
-          label = "当前版本",
-          value = "v${settingsState.currentVersionName}",
-          onClick = { settingsViewModel.checkForUpdates() },
-          testTag = "settings_check_update_row",
-        )
-
-        Spacer(modifier = Modifier.height(6.dp))
-        UpdateActionBanner(
-          updateState = settingsState.updateState,
-          onCheck = { settingsViewModel.checkForUpdates() },
-          onOpenDialog = settingsViewModel::openUpdateDialog,
         )
       }
     }
@@ -812,7 +872,7 @@ private fun SettingsSectionCard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.padding(bottom = 8.dp),
       ) {
-        Icon(icon, contentDescription = null, tint = MedRed, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = null, tint = MedBlue, modifier = Modifier.size(20.dp))
         Text(
           text = title,
           style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -929,7 +989,7 @@ private fun UpdateActionBanner(
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Rounded.Update, contentDescription = null, tint = MedRed, modifier = Modifier.size(18.dp))
-            Text("检查 GitHub Releases 更新", style = MaterialTheme.typography.labelLarge, color = MedRed)
+            Text("检查更新", style = MaterialTheme.typography.labelLarge, color = MedRed)
           }
           Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MedRed, modifier = Modifier.size(20.dp))
         }

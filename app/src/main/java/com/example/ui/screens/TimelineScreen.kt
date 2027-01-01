@@ -106,7 +106,6 @@ import com.example.ui.theme.MedNeutralPillBg
 import com.example.ui.theme.MedPurple
 import com.example.ui.theme.MedPurpleSoft
 import com.example.ui.theme.MedRed
-import com.example.ui.theme.MedRedSoft
 import com.example.ui.theme.MedRedSoftStrong
 import com.example.ui.theme.MedSurface
 import com.example.ui.theme.MedSurfaceMuted
@@ -170,7 +169,7 @@ internal sealed interface TimelineEvent {
     override val timestamp: Long = visit.visitTime
     override val dateIso: String = DateUtils.formatIsoDate(visit.visitTime)
     override val filter: TimelineFilter = TimelineFilter.VISIT
-    override val dotColor: Color = MedRed // 红=就诊
+    override val dotColor: Color = MedBlue
   }
 
   data class MedAggregated(
@@ -372,6 +371,8 @@ fun TimelineScreen(
       }
     }
 
+  val recentVisit = remember(uiState.allVisits) { uiState.allVisits.maxByOrNull { it.visitTime } }
+
   // Fixed header item count before event list items:
   // 0: header, 1: adherence_summary, 2: date_range_bar, 3: minimap, 4: filter_chips
   val listHeaderOffset = 5
@@ -424,9 +425,32 @@ fun TimelineScreen(
               Text(
                 text = "查看完整报告",
                 style = MaterialTheme.typography.labelLarge,
-                color = MedRed,
+                color = MedBlue,
               )
-              Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MedRed, modifier = Modifier.size(18.dp))
+              Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MedBlue, modifier = Modifier.size(18.dp))
+            }
+          }
+        }
+        if (recentVisit != null) {
+          Spacer(Modifier.height(10.dp))
+          Surface(
+            onClick = { openedVisit = recentVisit },
+            shape = RoundedCornerShape(18.dp),
+            color = MedSurface,
+            modifier = Modifier.fillMaxWidth().testTag("timeline_recent_visit_card"),
+          ) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                  Text("最近一次就诊", style = MaterialTheme.typography.titleSmall, color = MedTextPrimary)
+                  Text(DateUtils.formatIsoDate(recentVisit.visitTime), style = MaterialTheme.typography.labelMedium, color = MedTextSecondary)
+                }
+                Text("${recentVisit.hospital} · ${recentVisit.department}", style = MaterialTheme.typography.bodyMedium,
+                  color = MedTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(recentVisit.diagnosis, style = MaterialTheme.typography.bodySmall,
+                  color = MedTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
+              Icon(Icons.Rounded.ChevronRight, contentDescription = "查看最近就诊详情", tint = MedTextSecondary)
             }
           }
         }
@@ -544,7 +568,7 @@ fun TimelineScreen(
                 selectedLocatorKey = null
               },
               shape = RoundedCornerShape(20.dp),
-              color = if (selected) MedRed else MedSurface,
+              color = if (selected) MedBlue else MedSurface,
               shadowElevation = if (selected) 2.dp else 1.dp,
               modifier = Modifier.testTag("timeline_filter_${filter.name.lowercase()}"),
             ) {
@@ -878,7 +902,7 @@ private fun VisitTimelineCard(item: TimelineEvent.Visit, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-          BadgeChip("就诊", MedRedSoft, MedRed)
+          BadgeChip("就诊", MedBlueSoft, MedBlue)
           Text(
             "${item.visit.hospital} · ${item.visit.department}",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -900,7 +924,7 @@ private fun VisitTimelineCard(item: TimelineEvent.Visit, onClick: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MedBlue, modifier = Modifier.size(13.dp))
-                Text("AI 诊断", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = MedBlue)
+                Text("病历识别", modifier = Modifier.testTag("timeline_ocr_badge"), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = MedBlue)
               }
             }
           }
@@ -1146,8 +1170,8 @@ private fun OrderTimelineCard(
           linkedMeds.forEach { med ->
             BadgeChip(
               label = if (med.isDeleted) "药品·${med.shortName}（停）" else "药品·${med.shortName}",
-              bg = MedRedSoft,
-              fg = MedRed,
+              bg = MedBlueSoft,
+              fg = MedBlue,
             )
           }
         }
@@ -1160,7 +1184,7 @@ private fun OrderTimelineCard(
           Surface(
             onClick = onTogglePlay,
             shape = RoundedCornerShape(10.dp),
-            color = if (isPlaying) MedRedSoft else MedGreenSoft,
+            color = if (isPlaying) MedBlueSoft else MedGreenSoft,
           ) {
             Row(
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1169,14 +1193,14 @@ private fun OrderTimelineCard(
               Icon(
                 if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                 contentDescription = null,
-                tint = if (isPlaying) MedRed else MedGreenDark,
+                tint = if (isPlaying) MedBlue else MedGreenDark,
                 modifier = Modifier.size(16.dp),
               )
               Spacer(modifier = Modifier.width(4.dp))
               Text(
                 if (isPlaying) "停止" else "播放录音 ${formatDurationSeconds(order.audioDurationSec)}",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = if (isPlaying) MedRed else MedGreenDark,
+                color = if (isPlaying) MedBlue else MedGreenDark,
               )
             }
           }
@@ -1326,12 +1350,12 @@ private fun CustomDaysInputDialog(
             Surface(
               onClick = { text = d.toString() },
               shape = RoundedCornerShape(10.dp),
-              color = if (sel) MedRedSoft else MedSurfaceMuted,
-              border = BorderStroke(1.dp, if (sel) MedRed else MedDivider),
+              color = if (sel) MedBlueSoft else MedSurfaceMuted,
+              border = BorderStroke(1.dp, if (sel) MedBlue else MedDivider),
               modifier = Modifier.weight(1f),
             ) {
               Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                Text("${d}天", style = MaterialTheme.typography.labelMedium, color = if (sel) MedRed else MedTextPrimary)
+                Text("${d}天", style = MaterialTheme.typography.labelMedium, color = if (sel) MedBlue else MedTextPrimary)
               }
             }
           }

@@ -810,7 +810,7 @@ fun VisitOcrReviewScreen(
       title = { Text("尚未配置 AI 服务器接口", style = MaterialTheme.typography.titleMedium) },
       text = {
         Text(
-          "病历拍照多模态识别需要调用你的 OpenAI 兼容服务器接口（本地 Base64 传图，无需公网访问图片）。请先前往「我的 -> 配置 AI 接口」填写地址、Token 与模型名称。",
+          "病历拍照多模态识别需要调用你的 OpenAI 兼容服务器接口（本地 Base64 传图，无需公网访问图片）。请先前往「我的 -> 高级 -> AI 接口配置」填写地址、Token 与模型名称。",
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )

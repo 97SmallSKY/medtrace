@@ -48,8 +48,7 @@ import com.example.ui.theme.MedBlueSoft
 import com.example.ui.theme.MedGreenDark
 import com.example.ui.theme.MedGreenSoft
 import com.example.ui.theme.MedOutline
-import com.example.ui.theme.MedRed
-import com.example.ui.theme.MedRedSoft
+import com.example.ui.theme.MedSurfaceMuted
 import com.example.ui.theme.MedSurface
 import com.example.ui.theme.MedTextPrimary
 import com.example.ui.theme.MedTextSecondary
@@ -63,7 +62,7 @@ enum class QuickRecordOption(
 ) {
   ONE_TIME_MED(
     "记一次服药", "记录临时服用的药品、剂量与实服时间",
-    Icons.Rounded.Medication, MedRedSoft, MedRed,
+    Icons.Rounded.Medication, MedSurfaceMuted, MedTextPrimary,
   ),
   RECORD_VISIT(
     "拍照或手动记就诊", "拍照识别病历处方，或手动补录就诊记录",
@@ -75,7 +74,7 @@ enum class QuickRecordOption(
   ),
   MEDICATION_PLAN(
     "设置服药计划", "设置长期或短期服药提醒，支持多药建组",
-    Icons.Rounded.Medication, MedRedSoft, MedRed,
+    Icons.Rounded.Medication, MedGreenSoft, MedGreenDark,
   ),
   CHECKUP_PLAN(
     "安排复诊 / 检查", "安排问诊、复诊、检查或体检提醒",

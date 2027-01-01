@@ -3,7 +3,7 @@
     <string name="app_name">私人医生</string>
     <string name="nav_today">今日</string>
     <string name="nav_timeline">时间线</string>
-    <string name="nav_ai">AI问诊</string>
+    <string name="nav_ai">AI 助手</string>
     <string name="nav_profile">我的</string>
     <string name="cd_inventory_entry">药品库存与低余量提醒</string>
     <string name="cd_quick_record">快捷录入</string>

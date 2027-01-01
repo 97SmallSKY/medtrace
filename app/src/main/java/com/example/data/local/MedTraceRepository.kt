@@ -765,7 +765,7 @@ class MedTraceRepository(
   suspend fun addAiAdvice(
     questionSummary: String,
     adviceBody: String,
-    sourceLabel: String = "AI 问诊",
+    sourceLabel: String = "AI 助手",
     createdAt: Long = System.currentTimeMillis(),
   ) =
     withContext(Dispatchers.IO) {
@@ -774,7 +774,7 @@ class MedTraceRepository(
           AiAdviceEntity(
             questionSummary = questionSummary.trim(),
             adviceBody = adviceBody.trim(),
-            sourceLabel = sourceLabel.trim().ifBlank { "AI 问诊" },
+            sourceLabel = sourceLabel.trim().ifBlank { "AI 助手" },
             createdAt = createdAt,
           )
         )
@@ -838,7 +838,7 @@ class MedTraceRepository(
       db.aiDao()
         .insertSession(
           AiConsultationEntity(
-            title = title.trim().ifBlank { "AI 问诊" },
+            title = title.trim().ifBlank { "AI 助手" },
             rangeStartAt = rangeStartAt,
             rangeEndAt = rangeEndAt,
             selectedEventCount = selectedEventCount,

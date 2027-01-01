@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.local.AiProviderPresets
 import java.net.URI
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -28,6 +29,8 @@ data class ConfigImportSummary(
   val updatedSections: List<String>,
   val updatedFieldCount: Int,
 )
+
+data class QuestionTemplate(val id: String, val title: String, val body: String)
 
 data class AppConfig(
   val aiProvider: String = "custom",
@@ -61,6 +64,10 @@ data class AppConfig(
   val latestApkSize: Long = 0L,
   val latestReleaseNotes: String = "",
   val latestHtmlUrl: String = "",
+  val aiSupportsImage: Boolean = true,
+  val aiSupportsAudio: Boolean = false,
+  val aiSupportsVideo: Boolean = false,
+  val customQuestionTemplates: List<QuestionTemplate> = emptyList(),
   val aiPromptTemplate: String = DEFAULT_AI_PROMPT_TEMPLATE,
 ) {
   val isAiConfigured: Boolean
@@ -195,6 +202,10 @@ class SecureConfigStore(private val context: Context) {
     val LATEST_APK_SIZE = longPreferencesKey("latest_apk_size")
     val LATEST_RELEASE_NOTES = stringPreferencesKey("latest_release_notes")
     val LATEST_HTML_URL = stringPreferencesKey("latest_html_url")
+    val AI_SUPPORTS_IMAGE = booleanPreferencesKey("ai_supports_image")
+    val AI_SUPPORTS_AUDIO = booleanPreferencesKey("ai_supports_audio")
+    val AI_SUPPORTS_VIDEO = booleanPreferencesKey("ai_supports_video")
+    val CUSTOM_QUESTION_TEMPLATES = stringPreferencesKey("custom_question_templates")
     val AI_PROMPT_TEMPLATE = stringPreferencesKey("ai_prompt_template")
   }
 
@@ -209,7 +220,15 @@ class SecureConfigStore(private val context: Context) {
             it.baseUrl.isNotEmpty() && storedBaseUrl.startsWith(it.baseUrl, ignoreCase = true)
           }?.id
           ?: "custom"
+      val templates = JSONArray(prefs[Keys.CUSTOM_QUESTION_TEMPLATES] ?: "[]")
       AppConfig(
+        aiSupportsImage = prefs[Keys.AI_SUPPORTS_IMAGE] ?: true,
+        aiSupportsAudio = prefs[Keys.AI_SUPPORTS_AUDIO] ?: false,
+        aiSupportsVideo = prefs[Keys.AI_SUPPORTS_VIDEO] ?: false,
+        customQuestionTemplates = List(templates.length()) { index ->
+          val item = templates.getJSONObject(index)
+          QuestionTemplate(item.getString("id"), item.getString("title"), item.getString("body"))
+        },
         aiProvider = inferredProvider,
         aiBaseUrl = storedBaseUrl,
         aiBearerToken = prefs[Keys.AI_TOKEN_ENC]?.let { CryptoManager.decrypt(it) }.orEmpty(),
@@ -269,7 +288,31 @@ class SecureConfigStore(private val context: Context) {
 
   suspend fun getCurrentConfig(): AppConfig = configFlow.first()
 
-  suspend fun updateAiConfig(baseUrl: String, token: String?, model: String, provider: String? = null) {
+  suspend fun saveCustomQuestionTemplate(title: String, body: String) {
+    dataStore.edit { prefs ->
+      val templates = JSONArray(prefs[Keys.CUSTOM_QUESTION_TEMPLATES] ?: "[]")
+      templates.put(JSONObject().put("id", UUID.randomUUID().toString()).put("title", title).put("body", body))
+      prefs[Keys.CUSTOM_QUESTION_TEMPLATES] = templates.toString()
+    }
+  }
+
+  suspend fun deleteCustomQuestionTemplate(id: String) {
+    dataStore.edit { prefs ->
+      val templates = JSONArray(prefs[Keys.CUSTOM_QUESTION_TEMPLATES] ?: "[]")
+      for (index in 0 until templates.length()) {
+        if (templates.getJSONObject(index).getString("id") == id) {
+          templates.remove(index)
+          break
+        }
+      }
+      prefs[Keys.CUSTOM_QUESTION_TEMPLATES] = templates.toString()
+    }
+  }
+
+  suspend fun updateAiConfig(
+    baseUrl: String, token: String?, model: String, provider: String? = null,
+    supportsImage: Boolean = true, supportsAudio: Boolean = false, supportsVideo: Boolean = false,
+  ) {
     val cleanBase = UrlValidator.normalizeBaseUrl(baseUrl)
     val resolvedProvider =
       provider?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
@@ -278,6 +321,9 @@ class SecureConfigStore(private val context: Context) {
         }?.id
         ?: "custom"
     dataStore.edit { prefs ->
+      prefs[Keys.AI_SUPPORTS_IMAGE] = supportsImage
+      prefs[Keys.AI_SUPPORTS_AUDIO] = supportsAudio
+      prefs[Keys.AI_SUPPORTS_VIDEO] = supportsVideo
       prefs[Keys.AI_PROVIDER] = resolvedProvider
       prefs[Keys.AI_BASE_URL] = cleanBase
       if (token != null) {

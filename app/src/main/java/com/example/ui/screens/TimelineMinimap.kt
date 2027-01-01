@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,9 +34,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.DateUtils
+import com.example.ui.theme.MedBlue
+import com.example.ui.theme.MedBlueSoft
 import com.example.ui.theme.MedDivider
-import com.example.ui.theme.MedRed
-import com.example.ui.theme.MedRedSoft
 import com.example.ui.theme.MedSurface
 import com.example.ui.theme.MedSurfaceMuted
 import com.example.ui.theme.MedTextPrimary
@@ -122,92 +122,58 @@ fun TimelineOverviewMinimap(
   onLocatorClick: (locatorKey: String, targetEventKey: String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var expanded by remember { mutableStateOf(true) }
-
-  val spanDays =
-    remember(points) {
-      if (points.size < 2) 0L
-      else {
-        val minTs = points.minOf { it.timestamp }
-        val maxTs = points.maxOf { it.timestamp }
-        ((maxTs - minTs) / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
-      }
-    }
-
-  val useYearMonthMode = forceYearMonthMode || spanDays > 45L
-
-  val capsules =
-    remember(points, useYearMonthMode) {
-      buildTimelineCapsules(points, useYearMonthMode)
-    }
-
-  val years = remember(capsules) { capsules.map { it.year }.distinct().sorted() }
-  var selectedYear by remember(years) { mutableStateOf(years.firstOrNull()) }
-  val visibleCapsules =
-    remember(capsules, years, selectedYear, useYearMonthMode) {
-      if (useYearMonthMode && years.size > 1) {
-        val target = selectedYear ?: years.first()
-        capsules.filter { it.year == target }
-      } else capsules
-    }
-
+  var expanded by remember { mutableStateOf(false) }
   Surface(
-    modifier = modifier.fillMaxWidth().testTag("timeline_overview_minimap"),
+    modifier = modifier.fillMaxWidth(),
     shape = RoundedCornerShape(18.dp),
     color = MedSurface,
     shadowElevation = 1.dp,
   ) {
-    Column(
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    Column {
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag("timeline_minimap_toggle")
+          .clickable { expanded = !expanded }.padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Text(
-            text = if (useYearMonthMode) "时间定位 · 年月" else "时间定位 · 日期",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = MedTextPrimary,
-          )
-          Text(
-            text = rangeLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MedTextSecondary,
-          )
-        }
-        Surface(
-          onClick = { expanded = !expanded },
-          shape = CircleShape,
-          color = MedSurfaceMuted,
-          modifier = Modifier.testTag("timeline_locator_toggle"),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-          ) {
-            Text(
-              text = if (expanded) "收起" else "展开",
-              style = MaterialTheme.typography.labelSmall,
-              color = MedTextSecondary,
-            )
-            Icon(
-              imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-              contentDescription = if (expanded) "收起时间定位条" else "展开时间定位条",
-              tint = MedTextSecondary,
-              modifier = Modifier.size(14.dp),
-            )
+        Text("时间定位 · $rangeLabel", style = MaterialTheme.typography.labelLarge, color = MedTextPrimary)
+        Icon(
+          if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+          contentDescription = if (expanded) "收起时间定位条" else "展开时间定位条",
+          tint = MedTextSecondary,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+      if (!expanded) return@Column
+
+      val spanDays =
+        remember(points) {
+          if (points.size < 2) 0L
+          else {
+            val minTs = points.minOf { it.timestamp }
+            val maxTs = points.maxOf { it.timestamp }
+            ((maxTs - minTs) / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
           }
         }
-      }
 
-      AnimatedVisibility(visible = expanded) {
+      val useYearMonthMode = forceYearMonthMode || spanDays > 45L
+
+      val capsules =
+        remember(points, useYearMonthMode) {
+          buildTimelineCapsules(points, useYearMonthMode)
+        }
+
+      val years = remember(capsules) { capsules.map { it.year }.distinct().sorted() }
+      var selectedYear by remember(years) { mutableStateOf(years.firstOrNull()) }
+      val visibleCapsules =
+        remember(capsules, years, selectedYear, useYearMonthMode) {
+          if (useYearMonthMode && years.size > 1) {
+            val target = selectedYear ?: years.first()
+            capsules.filter { it.year == target }
+          } else capsules
+        }
+
+      Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp).testTag("timeline_overview_minimap")) {
         if (visibleCapsules.isEmpty()) {
           Text(
             text = "当前范围暂无事件",
@@ -224,7 +190,7 @@ fun TimelineOverviewMinimap(
                   Surface(
                     onClick = { selectedYear = year },
                     shape = CircleShape,
-                    color = if (sel) MedRed else MedSurfaceMuted,
+                    color = if (sel) MedBlue else MedSurfaceMuted,
                     border = if (sel) null else BorderStroke(1.dp, MedDivider),
                     modifier = Modifier.testTag("timeline_year_chip_$year"),
                   ) {
@@ -245,8 +211,8 @@ fun TimelineOverviewMinimap(
                 Surface(
                   onClick = { onLocatorClick(cap.key, cap.targetEventKey) },
                   shape = CircleShape,
-                  color = if (isSelected) MedRedSoft else MedSurfaceMuted,
-                  border = BorderStroke(1.dp, if (isSelected) MedRed else MedDivider),
+                  color = if (isSelected) MedBlueSoft else MedSurfaceMuted,
+                  border = BorderStroke(1.dp, if (isSelected) MedBlue else MedDivider),
                   modifier = Modifier.testTag("timeline_locator_${cap.key}"),
                 ) {
                   Row(
@@ -257,7 +223,7 @@ fun TimelineOverviewMinimap(
                     Text(
                       text = cap.label,
                       style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold),
-                      color = if (isSelected) MedRed else MedTextPrimary,
+                      color = if (isSelected) MedBlue else MedTextPrimary,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                       cap.colors.take(5).forEach { color ->
@@ -267,7 +233,7 @@ fun TimelineOverviewMinimap(
                     Text(
                       text = "${cap.count}",
                       style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                      color = if (isSelected) MedRed else MedTextSecondary,
+                      color = if (isSelected) MedBlue else MedTextSecondary,
                     )
                   }
                 }

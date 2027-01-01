@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -220,6 +221,10 @@ data class CheckupRecordEntity(
   val reminderEnabled: Boolean = true,
   val reminderLeadMinutes: Int = 0,
   val createdAt: Long = System.currentTimeMillis(),
+  @ColumnInfo(defaultValue = "'CHECKUP'") val appointmentType: String = AppointmentType.CHECKUP,
+  @ColumnInfo(defaultValue = "''") val hospitalAddress: String = "",
+  val hospitalLat: Double? = null,
+  val hospitalLon: Double? = null,
 )
 
 @Entity(
@@ -277,6 +282,9 @@ data class HospitalHistoryEntity(
   @PrimaryKey val name: String,
   val usageCount: Int = 1,
   val lastUsedAt: Long = System.currentTimeMillis(),
+  @ColumnInfo(defaultValue = "''") val address: String = "",
+  val latitude: Double? = null,
+  val longitude: Double? = null,
 )
 
 /**

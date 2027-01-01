@@ -85,6 +85,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.data.local.AiAdviceEntity
+import com.example.data.config.AppConfig
+import com.example.data.local.AppointmentType
 import com.example.data.local.CheckupRecordEntity
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
@@ -129,7 +131,7 @@ private enum class TimelineFilter(val label: String) {
   VISIT("就诊"),
   MED("服药"),
   ORDER("医嘱"),
-  CHECKUP("检查"),
+  CHECKUP("就医 / 检查"),
   AI_ADVICE("AI建议"),
 }
 
@@ -220,8 +222,8 @@ private sealed interface TimelineEvent {
     override val timestamp: Long = checkup.scheduledAt
     override val dateIso: String = checkup.scheduledDate
     override val filter: TimelineFilter = TimelineFilter.CHECKUP
-    override val dotColor: Color = MedBlue // 蓝=检查
-    override val summaryTitle: String = "检查：${checkup.title}"
+    override val dotColor: Color = appointmentColor(checkup.appointmentType)
+    override val summaryTitle: String = "${AppointmentType.shortLabel(checkup.appointmentType)}：${checkup.title}"
   }
 
   data class AiAdvice(val advice: AiAdviceEntity) : TimelineEvent {
@@ -237,6 +239,7 @@ private sealed interface TimelineEvent {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TimelineScreen(
+  config: AppConfig,
   uiState: TodayUiState,
   transcribingOrderId: Long? = null,
   onOpenAdherenceReport: () -> Unit,
@@ -813,6 +816,7 @@ fun TimelineScreen(
   openedCheckup?.let { c ->
     val liveCheckup = uiState.allCheckups.firstOrNull { it.id == c.id } ?: c
     CheckupDetailEditDialog(
+      config = config,
       checkup = liveCheckup,
       hospitalHistory = uiState.hospitalHistory,
       onSave = onUpdateCheckup,
@@ -1328,6 +1332,13 @@ private fun OrderTimelineCard(
   }
 }
 
+private fun appointmentColor(type: String) = when (type) {
+  AppointmentType.CONSULTATION -> MedPurple
+  AppointmentType.FOLLOW_UP -> MedAmber
+  AppointmentType.PHYSICAL_EXAM -> MedGreenDark
+  else -> MedBlue
+}
+
 @Composable
 private fun CheckupTimelineCard(checkup: CheckupRecordEntity, onClick: () -> Unit) {
   val done = checkup.status == CheckupStatus.DONE
@@ -1345,7 +1356,8 @@ private fun CheckupTimelineCard(checkup: CheckupRecordEntity, onClick: () -> Uni
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-          BadgeChip("检查", MedBlueSoft, MedBlue)
+          val color = appointmentColor(checkup.appointmentType)
+          BadgeChip(AppointmentType.shortLabel(checkup.appointmentType), color.copy(alpha = 0.12f), color)
           Text(checkup.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MedTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         BadgeChip(

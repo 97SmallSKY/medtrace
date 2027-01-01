@@ -60,6 +60,9 @@ interface MedicationScheduleDao {
 
 @Dao
 interface MedicationLogDao {
+  @Query("DELETE FROM medication_logs WHERE id = :id AND scheduleId IS NULL")
+  suspend fun deleteById(id: Long)
+
   @Query("SELECT * FROM medication_logs WHERE scheduledDate BETWEEN :startDate AND :endDate ORDER BY scheduledDate ASC, scheduledTimeOfDay ASC")
   fun observeLogsBetween(startDate: String, endDate: String): Flow<List<MedicationLogEntity>>
 

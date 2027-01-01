@@ -159,7 +159,7 @@ fun JsonConfigImportExportDialog(
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Text(
-          text = "采用增量合并写入：JSON 中缺省或留空的字段将保留现有配置；所有 Token 均经 Keystore 加密存储。",
+          text = "空白项保留原有设置，密钥会在手机上加密保存。",
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )
@@ -223,13 +223,13 @@ fun JsonConfigImportExportDialog(
                   color = MedTextPrimary,
                 )
                 Text(
-                  text = if (includeTokensOnExport) "将包含明文 Token，请妥善保管" else "默认隐藏所有 Token（更安全）",
+                  text = if (includeTokensOnExport) "将包含明文密钥，请妥善保管" else "默认隐藏所有密钥（更安全）",
                   style = MaterialTheme.typography.labelSmall,
                   color = if (includeTokensOnExport) MedRed else MedTextSecondary,
                 )
               }
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("含 Token", style = MaterialTheme.typography.labelSmall, color = MedTextSecondary)
+                Text("含密钥", style = MaterialTheme.typography.labelSmall, color = MedTextSecondary)
                 Switch(
                   checked = includeTokensOnExport,
                   onCheckedChange = { includeTokensOnExport = it },
@@ -252,7 +252,7 @@ fun JsonConfigImportExportDialog(
                     jsonText = exported
                     copyToClipboard(context, "MedTrace 当前配置", exported)
                     onShowMessage(
-                      if (includeTokensOnExport) "已复制当前配置（含 Token）" else "已复制当前配置（不含 Token）"
+                      if (includeTokensOnExport) "已复制当前配置（含密钥）" else "已复制当前配置（不含密钥）"
                     )
                   }
                 },
@@ -335,7 +335,7 @@ internal fun BackupActions(
       modifier = Modifier.fillMaxWidth(),
     ) { Text("恢复本地升级备份") }
     if (!available) Text("正在处理档案，请稍候…")
-    else TestStatusBanner(state.backupState)
+    else if (state.backupState is TestBadgeState.Error) TestStatusBanner(state.backupState)
   }
 }
 
@@ -358,7 +358,7 @@ fun SyncServerConfigDialog(
     onDismissRequest = onDismiss,
     containerColor = MedSurface,
     shape = RoundedCornerShape(24.dp),
-    title = { Text("配置自建数据同步（REST API / PG）", style = MaterialTheme.typography.titleMedium) },
+    title = { Text("云端数据备份与同步", style = MaterialTheme.typography.titleMedium) },
     text = {
       Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -372,7 +372,7 @@ fun SyncServerConfigDialog(
         OutlinedTextField(
           value = baseUrl,
           onValueChange = { baseUrl = it },
-          label = { Text("同步服务 Base URL") },
+          label = { Text("云端地址") },
           placeholder = { Text("https://sync.your-domain.com") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("sync_base_url_input"),
@@ -381,7 +381,7 @@ fun SyncServerConfigDialog(
           value = tokenInput,
           onValueChange = { tokenInput = it },
           label = {
-            Text(if (config.syncBearerToken.isNotBlank()) "Bearer Token（留空保持已加密密钥）" else "Bearer Token（可选）")
+            Text(if (config.syncBearerToken.isNotBlank()) "访问密钥（留空保留原值）" else "访问密钥（可选）")
           },
           singleLine = true,
           visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
@@ -401,7 +401,7 @@ fun SyncServerConfigDialog(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Text("启用自建数据同步", style = MaterialTheme.typography.bodyMedium, color = MedTextPrimary)
+          Text("自动备份到云端", style = MaterialTheme.typography.bodyMedium, color = MedTextPrimary)
           Switch(
             checked = enabled,
             onCheckedChange = { enabled = it },
@@ -423,10 +423,12 @@ fun SyncServerConfigDialog(
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             Icon(Icons.Rounded.NetworkCheck, contentDescription = null, tint = MedBlue, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("测试连通性（GET /health）", style = MaterialTheme.typography.labelLarge, color = MedBlue)
+            Text("测试云端连接", style = MaterialTheme.typography.labelLarge, color = MedBlue)
           }
         }
-        TestStatusBanner(testState)
+        if (testState is TestBadgeState.Testing || testState is TestBadgeState.Error) {
+          TestStatusBanner(testState)
+        }
         BackupActions(state, viewModel, baseUrl == config.syncBaseUrl && tokenInput.isBlank())
       }
     },
@@ -461,21 +463,21 @@ fun LogServerConfigDialog(
     onDismissRequest = onDismiss,
     containerColor = MedSurface,
     shape = RoundedCornerShape(24.dp),
-    title = { Text("配置诊断日志上报接口", style = MaterialTheme.typography.titleMedium) },
+    title = { Text("日志同步设置", style = MaterialTheme.typography.titleMedium) },
     text = {
       Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Text(
-          text = "客户端将按线上 JSON 协议以 POST 方式增量上报诊断与崩溃日志，并携带 Authorization: Bearer Token。",
+          text = "仅上传新增的诊断和崩溃日志，帮助排查应用问题。",
           style = MaterialTheme.typography.bodySmall,
           color = MedTextSecondary,
         )
         OutlinedTextField(
           value = uploadUrl,
           onValueChange = { uploadUrl = it },
-          label = { Text("日志上报地址（uploadUrl）") },
+          label = { Text("日志同步地址") },
           placeholder = { Text("https://your-server.com/api/logs") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("log_upload_url_input"),
@@ -484,7 +486,7 @@ fun LogServerConfigDialog(
           value = tokenInput,
           onValueChange = { tokenInput = it },
           label = {
-            Text(if (config.logBearerToken.isNotBlank()) "Bearer Token（留空保持已加密密钥）" else "Bearer Token")
+            Text(if (config.logBearerToken.isNotBlank()) "访问密钥（留空保留原值）" else "访问密钥")
           },
           singleLine = true,
           visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
@@ -506,7 +508,7 @@ fun LogServerConfigDialog(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text("自动同步日志", style = MaterialTheme.typography.bodyMedium, color = MedTextPrimary)
-            Text("启动或进入前台时联网静默增量上报一次", style = MaterialTheme.typography.labelSmall, color = MedTextSecondary)
+            Text("打开应用时，自动上传新增日志", style = MaterialTheme.typography.labelSmall, color = MedTextSecondary)
           }
           Switch(
             checked = autoSync,
@@ -566,7 +568,7 @@ fun DiagnosticLogViewerDialog(
       Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text("本地诊断日志（完整模式）", style = MaterialTheme.typography.titleMedium)
         Text(
-          text = "设备 ${snapshot.installId} · 本地 ${snapshot.totalCount} 条 · 待传 ${snapshot.pendingCount} 条 · 已传至 #${snapshot.lastUploadedSeq}",
+          text = "设备编号：${snapshot.installId} · 本地 ${snapshot.totalCount} 条 · 待同步 ${snapshot.pendingCount} 条",
           style = MaterialTheme.typography.labelSmall,
           color = MedTextSecondary,
         )
@@ -778,7 +780,7 @@ private fun formatLogTimestamp(ts: Long): String {
 }
 
 internal fun formatLastUploadedTime(ts: Long): String {
-  if (ts <= 0L) return "尚未上报"
+  if (ts <= 0L) return "尚未同步"
   return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
 }
 

@@ -321,6 +321,12 @@ private fun MedTraceRootApp(
             MainTab.TODAY ->
               TodayScreen(
                 uiState = uiState,
+                config = settingsState.config,
+                onEditMedication = { openWizard(it, plan = true) },
+                onSoftDeleteMedication = viewModel::softDeleteMedication,
+                onDeleteOneTimeLog = viewModel::deleteOneTimeLog,
+                onUpdateCheckup = viewModel::updateCheckup,
+                onDeleteCheckup = viewModel::deleteCheckup,
                 onSelectDate = viewModel::selectDate,
                 onGoToToday = viewModel::goToToday,
                 onOpenInventory = { subScreen = SubScreen.INVENTORY },
@@ -333,6 +339,7 @@ private fun MedTraceRootApp(
               )
             MainTab.TIMELINE ->
               TimelineScreen(
+                config = settingsState.config,
                 uiState = uiState,
                 transcribingOrderId = transcribingOrderId,
                 onOpenAdherenceReport = { subScreen = SubScreen.ADHERENCE_REPORT },
@@ -474,11 +481,12 @@ private fun MedTraceRootApp(
 
   if (showAddCheckupDialog) {
     AddCheckupDialog(
+      config = settingsState.config,
       initialDate = uiState.selectedDateIso,
       hospitalHistory = uiState.hospitalHistory,
       onDismiss = { showAddCheckupDialog = false },
-      onSave = { title, hospital, location, date, time, leadMinutes ->
-        viewModel.addCheckup(title, hospital, location, date, time, leadMinutes)
+      onSave = { plan ->
+        viewModel.addCheckup(plan)
         showAddCheckupDialog = false
       },
     )

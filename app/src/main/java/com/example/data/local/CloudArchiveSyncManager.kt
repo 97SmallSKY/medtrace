@@ -172,13 +172,27 @@ object CloudArchiveSyncManager {
         db.orderDao().insert(item.copy(id = 0, visitId = visitIdMap[item.visitId], linkedMedicationIds = LinkedMedIds.format(ids)))
         changed++
       }
-      val checkups = local.checkups.associateTo(mutableMapOf()) { Triple(it.scheduledDate, it.scheduledTime, it.title) to it.id }
+      fun checkupKey(record: CheckupRecordEntity) =
+        listOf(record.scheduledDate, record.scheduledTime, record.title, record.hospital)
+      val checkups = local.checkups.associateByTo(mutableMapOf(), ::checkupKey)
       val checkupIds = mutableMapOf<Long, Long>()
       for (item in cloud.checkups) {
-        checkupIds[item.id] = checkups.getOrPut(Triple(item.scheduledDate, item.scheduledTime, item.title)) {
-          changed++
-          db.checkupDao().insert(item.copy(id = 0, visitId = visitIdMap[item.visitId]))
+        val key = checkupKey(item)
+        val old = checkups[key]
+        val merged = if (old == null) {
+          val mapped = item.copy(id = 0, visitId = visitIdMap[item.visitId])
+          mapped.copy(id = db.checkupDao().insert(mapped))
+        } else {
+          old.copy(
+            appointmentType = if (old.appointmentType == AppointmentType.CHECKUP) item.appointmentType else old.appointmentType,
+            hospitalAddress = old.hospitalAddress.ifBlank { item.hospitalAddress },
+            hospitalLat = old.hospitalLat ?: item.hospitalLat,
+            hospitalLon = old.hospitalLon ?: item.hospitalLon,
+          ).also { if (it != old) db.checkupDao().update(it) }
         }
+        if (merged != old) changed++
+        checkups[key] = merged
+        checkupIds[item.id] = merged.id
       }
       for (visit in newVisits) {
         val checkupId = checkupIds[visit.linkedCheckupId] ?: continue
@@ -214,6 +228,9 @@ object CloudArchiveSyncManager {
       for (item in cloud.hospitals) {
         val old = db.hospitalHistoryDao().findByName(item.name)
         val merged = if (old == null) item else item.copy(
+          address = old.address.ifBlank { item.address },
+          latitude = old.latitude ?: item.latitude,
+          longitude = old.longitude ?: item.longitude,
           usageCount = maxOf(old.usageCount, item.usageCount), lastUsedAt = maxOf(old.lastUsedAt, item.lastUsedAt),
         )
         if (old != merged) {

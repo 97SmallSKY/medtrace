@@ -82,8 +82,8 @@ enum class QuickRecordOption(
     iconTint = MedGreenDark,
   ),
   CHECKUP_PLAN(
-    title = "新建检查 / 体检计划",
-    subtitle = "安排复查时间、地点和检查项目",
+    title = "新建就医 / 检查计划",
+    subtitle = "安排问诊、复查、检查或体检",
     icon = Icons.Rounded.Science,
     iconBg = MedBlueSoft,
     iconTint = MedBlue,

@@ -46,7 +46,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,13 +56,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.config.AppConfig
 import com.example.data.local.AiAdviceEntity
+import com.example.data.local.AppointmentType
 import com.example.data.local.CheckupEnums
 import com.example.data.local.CheckupRecordEntity
 import com.example.data.local.CheckupStatus
@@ -84,6 +86,7 @@ import com.example.ui.components.CompactDropdownField
 import com.example.ui.components.DepartmentPickerField
 import com.example.ui.components.EditableDropdownField
 import com.example.ui.components.HospitalAutocompleteField
+import com.example.ui.components.MarkdownText
 import com.example.ui.components.asOptions
 import com.example.ui.theme.MedAmber
 import com.example.ui.theme.MedAmberSoft
@@ -105,6 +108,7 @@ import com.example.ui.theme.MedSurfaceMuted
 import com.example.ui.theme.MedTextPrimary
 import com.example.ui.theme.MedTextSecondary
 import com.example.util.formatDurationSeconds
+import com.example.util.openMapNavigation
 import java.io.File
 
 @Composable
@@ -562,6 +566,7 @@ fun DoctorOrderDetailDialog(
 
 @Composable
 fun CheckupDetailEditDialog(
+  config: AppConfig,
   checkup: CheckupRecordEntity,
   hospitalHistory: List<HospitalHistoryEntity>,
   onSave: (CheckupRecordEntity) -> Unit,
@@ -569,15 +574,9 @@ fun CheckupDetailEditDialog(
   onDismiss: () -> Unit,
 ) {
   var editing by remember { mutableStateOf(false) }
-  var title by remember(checkup.id) { mutableStateOf(checkup.title) }
-  var hospital by remember(checkup.id) { mutableStateOf(checkup.hospital) }
-  var location by remember(checkup.id) { mutableStateOf(checkup.location) }
-  var dateIso by remember(checkup.id) { mutableStateOf(checkup.scheduledDate) }
-  var time by remember(checkup.id) { mutableStateOf(checkup.scheduledTime) }
-  val normalizedTime = normalizeTimeText(time)
-  var status by remember(checkup.id) { mutableStateOf(checkup.status) }
-  var leadMinutes by remember(checkup.id) { mutableIntStateOf(checkup.reminderLeadMinutes) }
-  var resultSummary by remember(checkup.id) { mutableStateOf(checkup.resultSummary) }
+  val context = LocalContext.current
+  var draft by remember(checkup) { mutableStateOf(checkup) }
+  val normalizedTime = normalizeTimeText(draft.scheduledTime)
   var showDeleteConfirm by remember { mutableStateOf(false) }
 
   AlertDialog(
@@ -590,10 +589,10 @@ fun CheckupDetailEditDialog(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text(if (editing) "编辑检查 / 体检" else "检查 / 体检详情", style = MaterialTheme.typography.titleMedium)
-        if (!editing) {
+        Text(if (editing) "编辑就医计划" else "就医计划详情", style = MaterialTheme.typography.titleMedium)
+        if (editing) {
           IconButton(onClick = { showDeleteConfirm = true }) {
-            Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除检查", tint = MedRed)
+            Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除就医计划", tint = MedRed)
           }
         }
       }
@@ -610,6 +609,10 @@ fun CheckupDetailEditDialog(
               CheckupStatus.MISSED -> "未完成"
               else -> "待完成"
             }
+          Surface(color = MedBlueSoft, shape = RoundedCornerShape(8.dp)) {
+            Text(AppointmentType.labels[checkup.appointmentType].orEmpty(), Modifier.padding(6.dp),
+              style = MaterialTheme.typography.labelMedium, color = MedBlue)
+          }
           val statusBg = if (checkup.status == CheckupStatus.DONE) MedGreenSoft else MedAmberSoft
           val statusFg = if (checkup.status == CheckupStatus.DONE) MedGreenDark else MedAmber
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -635,61 +638,42 @@ fun CheckupDetailEditDialog(
           Surface(color = MedSurfaceMuted, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
               ReadOnlyDetailRow("医院", checkup.hospital.ifBlank { "未填写" })
+              ReadOnlyDetailRow("医院地址", checkup.hospitalAddress.ifBlank { "未填写" })
+              if (checkup.hospital.isNotBlank() || checkup.hospitalAddress.isNotBlank()) {
+                TextButton(onClick = {
+                  openMapNavigation(context, checkup.hospital, checkup.hospitalAddress, checkup.hospitalLat, checkup.hospitalLon)
+                }) { Text("地图导航") }
+              }
               ReadOnlyDetailRow("科室 / 地点", checkup.location.ifBlank { "未填写" })
-              ReadOnlyDetailRow("提醒方式", CheckupEnums.leadLabel(checkup.reminderLeadMinutes))
+              ReadOnlyDetailRow("提醒方式", if (checkup.reminderEnabled) CheckupEnums.leadLabel(checkup.reminderLeadMinutes) else "不提醒")
             }
           }
           if (checkup.resultSummary.isNotBlank()) {
             Surface(color = MedBlueBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
               Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("检查结果摘要", style = MaterialTheme.typography.labelSmall, color = MedBlue)
+                Text("备注 / 结果摘要", style = MaterialTheme.typography.labelSmall, color = MedBlue)
                 Text(checkup.resultSummary, style = MaterialTheme.typography.bodyMedium, color = MedTextPrimary)
               }
             }
           }
         } else {
-          EditableDropdownField("检查项目", title, CheckupEnums.PRESET_ITEMS.asOptions(), { title = it })
-          RecordDateTimeRow("检查日期", dateIso, { dateIso = it }, time, { time = it })
-          HospitalAutocompleteField(
-            value = hospital,
-            onValueChange = { hospital = it },
-            hospitals = hospitalHistory,
-          )
-          EditableDropdownField("科室 / 地点", location, FormPresets.locations.asOptions(), { location = it })
-          val statusOptions =
-            listOf("待完成" to CheckupStatus.UPCOMING, "已完成" to CheckupStatus.DONE, "未完成" to CheckupStatus.MISSED)
-          CompactDropdownField("检查状态", statusOptions.firstOrNull { it.second == status }?.first ?: status,
-            statusOptions.map { it.first }, { i, _ -> status = statusOptions[i].second })
-          CompactDropdownField("提前提醒", CheckupEnums.leadLabel(leadMinutes), CheckupEnums.LEAD_TIME_OPTIONS.map { it.first },
-            { i, _ -> leadMinutes = CheckupEnums.LEAD_TIME_OPTIONS[i].second })
-          OutlinedTextField(
-            value = resultSummary,
-            onValueChange = { resultSummary = it },
-            label = { Text("检查结果摘要（选填）") },
-            placeholder = { Text("例如：各项指标正常，胆固醇略偏高") },
-            minLines = 2,
-            modifier = Modifier.fillMaxWidth(),
-          )
+          AppointmentFields(draft, hospitalHistory, config) { draft = it }
+          val statuses = listOf("待完成" to CheckupStatus.UPCOMING, "已完成" to CheckupStatus.DONE, "未完成" to CheckupStatus.MISSED)
+          CompactDropdownField("预约状态", statuses.firstOrNull { it.second == draft.status }?.first ?: draft.status,
+            statuses.map { it.first }, { i, _ -> draft = draft.copy(status = statuses[i].second) })
         }
       }
     },
     confirmButton = {
       if (editing) {
         Button(
-          enabled = title.isNotBlank() && normalizedTime != null,
+          enabled = draft.title.isNotBlank() && normalizedTime != null,
           onClick = {
-            onSave(
-              checkup.copy(
-                title = title.trim(),
-                hospital = hospital.trim().ifBlank { "市人民医院" },
-                location = location.trim().ifBlank { "门诊部" },
-                scheduledDate = dateIso.trim().ifBlank { checkup.scheduledDate },
-                scheduledTime = normalizedTime!!,
-                status = status,
-                reminderLeadMinutes = leadMinutes,
-                resultSummary = resultSummary.trim(),
-              )
-            )
+            onSave(draft.copy(
+              title = draft.title.trim(), hospital = draft.hospital.trim(), location = draft.location.trim(),
+              scheduledTime = normalizedTime!!, scheduledAt = DateUtils.epochForIsoAndTime(draft.scheduledDate, normalizedTime),
+              resultSummary = draft.resultSummary.trim(),
+            ))
             editing = false
           },
           colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),
@@ -708,14 +692,7 @@ fun CheckupDetailEditDialog(
     dismissButton = {
       if (editing) {
         TextButton(onClick = {
-          title = checkup.title
-          hospital = checkup.hospital
-          location = checkup.location
-          dateIso = checkup.scheduledDate
-          time = checkup.scheduledTime
-          status = checkup.status
-          leadMinutes = checkup.reminderLeadMinutes
-          resultSummary = checkup.resultSummary
+          draft = checkup
           editing = false
         }) { Text("取消", color = MedTextSecondary) }
       } else {
@@ -726,7 +703,7 @@ fun CheckupDetailEditDialog(
 
   if (showDeleteConfirm) {
     ConfirmDeleteDialog(
-      title = "删除该检查计划？",
+      title = "删除就医计划？",
       message = "对应的本地提醒也会一并取消。",
       onConfirm = {
         showDeleteConfirm = false
@@ -1094,12 +1071,7 @@ fun AiAdviceDetailDialog(
             color = MedTextPrimary,
           )
           Surface(color = MedPurpleSoft.copy(alpha = 0.45f), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-            Text(
-              text = advice.adviceBody,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MedTextPrimary,
-              modifier = Modifier.padding(14.dp),
-            )
+            MarkdownText(advice.adviceBody, Modifier.padding(14.dp))
           }
         } else {
           OutlinedTextField(

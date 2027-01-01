@@ -1,15 +1,27 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,9 +32,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalPharmacy
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -32,26 +46,38 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.data.config.AppConfig
 import com.example.data.local.DrugCatalogEntity
 import com.example.data.local.DrugSpecCodec
 import com.example.data.local.HospitalHistoryEntity
 import com.example.data.local.MedicalDepartments
 import com.example.data.local.MedicationEnums
+import com.example.data.remote.HospitalPlaceResult
+import com.example.data.remote.HospitalSearchClient
 import com.example.ui.theme.MedBlue
 import com.example.ui.theme.MedBlueSoft
 import com.example.ui.theme.MedDivider
@@ -63,7 +89,14 @@ import com.example.ui.theme.MedSurface
 import com.example.ui.theme.MedSurfaceMuted
 import com.example.ui.theme.MedTextPrimary
 import com.example.ui.theme.MedTextSecondary
+import com.example.util.UserLocation
+import com.example.util.resolveUserLocation
+import java.io.IOException
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONException
 
 private val FRACTION_OPTIONS =
   listOf("1/4" to "0.25", "1/2" to "0.5", "1" to "1", "1.5" to "1.5", "2" to "2")
@@ -186,88 +219,194 @@ fun HospitalAutocompleteField(
   onValueChange: (String) -> Unit,
   hospitals: List<HospitalHistoryEntity>,
   modifier: Modifier = Modifier,
+  config: AppConfig? = null,
+  selectedAddress: String = "",
+  onPickPlace: ((name: String, address: String, lat: Double?, lon: Double?) -> Unit)? = null,
 ) {
-  var showSuggestions by remember { mutableStateOf(false) }
-  val filtered by
-    remember(value, hospitals) {
-      derivedStateOf {
-        val q = value.trim()
-        if (q.isEmpty()) hospitals.take(5)
-        else hospitals.filter { it.name.contains(q, ignoreCase = true) && it.name != q }.take(5)
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val client = remember { HospitalSearchClient() }
+  var expanded by remember { mutableStateOf(false) }
+  var nearby by remember { mutableStateOf(false) }
+  var location by remember { mutableStateOf<UserLocation?>(null) }
+  var hint by remember { mutableStateOf("") }
+  var results by remember { mutableStateOf(emptyList<HospitalPlaceResult>()) }
+  val query = if (nearby) "医院" else value.trim()
+  val history = hospitals.filter { nearby || it.name.contains(value.trim(), ignoreCase = true) }.take(5)
+
+  fun locate() {
+    scope.launch {
+      hint = "正在定位…"
+      location = resolveUserLocation(context)
+      if (location == null) {
+        hint = "暂时无法定位，请开启手机定位或输入医院名称"
+      } else {
+        nearby = true
+        expanded = true
+        hint = location?.city.orEmpty()
       }
     }
+  }
+  val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted) locate() else hint = "未开启定位，仍可输入医院名称"
+  }
 
-  Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+  LaunchedEffect(expanded, query, location, nearby, config) {
+    results = emptyList()
+    if (!expanded || onPickPlace == null || query.length < 2) return@LaunchedEffect
+    if (!nearby) delay(350)
+    val here = location ?: resolveUserLocation(context)
+    hint = "正在搜索医院…"
+    try {
+      results = client.search(config, query, here?.city.orEmpty(), here?.lat, here?.lon)
+      hint = if (results.isEmpty()) "未找到医院，可手动填写" else ""
+    } catch (_: IOException) {
+      hint = "暂时无法搜索，请检查网络或手动填写"
+    } catch (_: JSONException) {
+      hint = "无法读取医院列表，可手动填写"
+    }
+  }
+
+  fun pick(name: String, address: String, lat: Double?, lon: Double?) {
+    onValueChange(name)
+    onPickPlace?.invoke(name, address, lat, lon)
+    expanded = false
+    nearby = false
+    hint = ""
+  }
+
+  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
     OutlinedTextField(
       value = value,
       onValueChange = {
         onValueChange(it)
-        showSuggestions = true
+        nearby = false
+        expanded = true
+        hint = ""
       },
-      label = { Text("医院名称（自由输入，自动记忆）") },
+      label = { Text("医院名称") },
       singleLine = true,
       trailingIcon = {
-        if (hospitals.isNotEmpty()) {
-          Icon(
-            imageVector = Icons.Rounded.History,
-            contentDescription = "历史医院",
-            tint = MedTextSecondary,
-            modifier = Modifier.clickable { showSuggestions = !showSuggestions },
-          )
+        Row {
+          if (hospitals.isNotEmpty()) {
+            IconButton(onClick = { expanded = !expanded; nearby = false; hint = "" }) {
+              Icon(Icons.Rounded.History, "历史医院", tint = MedTextSecondary)
+            }
+          }
+          if (onPickPlace != null) {
+            IconButton(onClick = {
+              val coarse = Manifest.permission.ACCESS_COARSE_LOCATION
+              if (context.checkSelfPermission(coarse) == PackageManager.PERMISSION_GRANTED) locate()
+              else permission.launch(coarse)
+            }) { Icon(Icons.Rounded.MyLocation, "定位并查找附近医院", tint = MedBlue) }
+          }
         }
       },
       modifier = Modifier.fillMaxWidth(),
     )
-
-    if (showSuggestions && filtered.isNotEmpty()) {
-      Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MedSurface,
-        border = BorderStroke(1.dp, MedDivider),
-        shadowElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.heightIn(max = 160.dp)) {
-          filtered.forEachIndexed { idx, item ->
-            Row(
-              modifier =
-                Modifier.fillMaxWidth()
-                  .clickable {
-                    onValueChange(item.name)
-                    showSuggestions = false
-                  }
-                  .padding(horizontal = 12.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Icon(Icons.Rounded.History, contentDescription = null, tint = MedTextSecondary, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(item.name, style = MaterialTheme.typography.bodyMedium, color = MedTextPrimary, modifier = Modifier.weight(1f))
-              Text("常用${item.usageCount}次", style = MaterialTheme.typography.labelSmall, color = MedTextSecondary)
-            }
-            if (idx < filtered.lastIndex) {
-              HorizontalDivider(color = MedDivider.copy(alpha = 0.6f))
+    if (selectedAddress.isNotBlank()) {
+      Text(selectedAddress, style = MaterialTheme.typography.bodySmall, color = MedTextSecondary,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    if (hint.isNotBlank()) Text(hint, style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
+    if (expanded && (history.isNotEmpty() || results.isNotEmpty())) {
+      Surface(shape = RoundedCornerShape(12.dp), color = MedSurface, border = BorderStroke(1.dp, MedDivider)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(10.dp)) {
+          if (history.isNotEmpty()) Text("历史常用", style = MaterialTheme.typography.labelSmall, color = MedTextSecondary)
+          history.forEach { item ->
+            Text(item.name, Modifier.fillMaxWidth().clickable {
+              pick(item.name, item.address, item.latitude, item.longitude)
+            }.padding(vertical = 9.dp), style = MaterialTheme.typography.bodyMedium)
+          }
+          if (results.isNotEmpty()) {
+            Text("地图医院位置 · " + results.first().source, style = MaterialTheme.typography.labelSmall, color = MedBlue)
+          }
+          results.forEach { place ->
+            Column(Modifier.fillMaxWidth().clickable {
+              pick(place.name, place.address, place.lat, place.lon)
+            }.padding(vertical = 8.dp)) {
+              Text(place.name, style = MaterialTheme.typography.bodyMedium)
+              Text(place.address, style = MaterialTheme.typography.bodySmall, color = MedTextSecondary)
             }
           }
         }
       }
-    } else if (hospitals.isNotEmpty()) {
+    } else if (!expanded && hospitals.isNotEmpty()) {
       LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(items = hospitals.take(4), key = { it.name }, contentType = { "hospital_chip" }) { item ->
+        items(hospitals.take(4), key = { it.name }) { item ->
           Surface(
-            onClick = { onValueChange(item.name) },
+            onClick = { pick(item.name, item.address, item.latitude, item.longitude) },
             shape = RoundedCornerShape(10.dp),
             color = if (value == item.name) MedRedSoft else MedSurfaceMuted,
           ) {
-            Text(
-              text = item.name,
-              style = MaterialTheme.typography.labelSmall,
-              color = if (value == item.name) MedRed else MedTextSecondary,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
+            Text(item.name, Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              style = MaterialTheme.typography.labelSmall, color = if (value == item.name) MedRed else MedTextSecondary)
           }
         }
       }
     }
+  }
+}
+
+@Composable
+fun SwipeToRevealDeleteRow(
+  onDeleteClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  val width = with(LocalDensity.current) { 76.dp.toPx() }
+  var open by remember { mutableStateOf(false) }
+  var dragOffset by remember { mutableStateOf<Float?>(null) }
+  val settled by animateFloatAsState(
+    targetValue = dragOffset ?: if (open) -width else 0f,
+    animationSpec = if (dragOffset == null) tween(160) else snap(),
+    label = "删除按钮",
+  )
+  Box(
+    modifier.fillMaxWidth().clipToBounds().pointerInput(width) {
+      awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (open && down.position.x >= size.width - width) return@awaitEachGesture
+        val start = settled
+        while (true) {
+          val change = awaitPointerEvent(PointerEventPass.Initial).changes.first { it.id == down.id }
+          val delta = change.position - down.position
+          if (!change.pressed) {
+            if (dragOffset != null || open) {
+              change.consume()
+              open = (dragOffset ?: 0f) < -width / 2
+              dragOffset = null
+            }
+            break
+          }
+          if (dragOffset == null) {
+            if (delta.getDistance() < viewConfiguration.touchSlop) continue
+            if (abs(delta.x) <= abs(delta.y) * 1.5f || (!open && delta.x > 0)) break
+          }
+          change.consume()
+          dragOffset = (start + delta.x).coerceIn(-width, 0f)
+        }
+      }
+    }
+  ) {
+    if (open || dragOffset != null || settled < 0f) {
+      Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+        Column(
+          Modifier.width(76.dp).fillMaxHeight().background(MedRed).clickable(enabled = open) {
+            open = false
+            onDeleteClick()
+          },
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(Icons.Rounded.DeleteOutline, null, tint = MedSurface)
+          Text("删除", color = MedSurface, style = MaterialTheme.typography.labelMedium)
+        }
+      }
+    }
+    Box(
+      Modifier.fillMaxWidth().offset { IntOffset((dragOffset ?: settled).roundToInt(), 0) }.background(MedSurface)
+    ) { content() }
   }
 }
 

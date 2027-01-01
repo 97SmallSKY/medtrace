@@ -1,6 +1,7 @@
 package com.example.util
 
 import com.example.data.config.AppConfig
+import com.example.data.local.AppointmentType
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.LinkedMedIds
@@ -16,7 +17,7 @@ enum class ContextCategory(val label: String) {
   VISIT("就诊"),
   MED("服药"),
   ORDER("医嘱"),
-  CHECKUP("检查"),
+  CHECKUP("就医 / 检查"),
   VITAL("体征"),
   AI_ADVICE("AI建议"),
 }
@@ -93,9 +94,9 @@ object TimelineContextBuilder {
               CheckupStatus.MISSED -> "未完成"
               else -> "待完成"
             }
-          val resPart = if (c.resultSummary.isNotBlank()) "｜结果：${c.resultSummary}" else ""
+          val resPart = if (c.resultSummary.isNotBlank()) "｜备注或结果：${c.resultSummary}" else ""
           lines.add(
-            TimedLine(c.scheduledAt, "- [${c.scheduledDate} ${c.scheduledTime}] 【检查·$st】${c.title}（${c.hospital} ${c.location}）$resPart")
+            TimedLine(c.scheduledAt, "- [${c.scheduledDate} ${c.scheduledTime}] 【${AppointmentType.shortLabel(c.appointmentType)}·$st】${c.title}（${c.hospital} ${c.location}）$resPart")
           )
         }
     }

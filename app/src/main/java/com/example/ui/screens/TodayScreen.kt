@@ -55,6 +55,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,10 +72,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.config.AppConfig
+import com.example.data.local.AppointmentType
+import com.example.data.local.CheckupRecordEntity
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
 import com.example.data.local.FormPresets
 import com.example.data.local.MedStatus
+import com.example.data.local.MedicationEntity
 import com.example.data.local.MedicationEnums
 import com.example.data.local.QuantityFormatter
 import com.example.ui.TodayItem
@@ -82,6 +87,7 @@ import com.example.ui.TodayTimeGroup
 import com.example.ui.TodayUiState
 import com.example.ui.components.CompactDropdownField
 import com.example.ui.components.EditableDropdownField
+import com.example.ui.components.SwipeToRevealDeleteRow
 import com.example.ui.components.asOptions
 import com.example.ui.theme.MedAmber
 import com.example.ui.theme.MedBg
@@ -102,6 +108,12 @@ import com.example.ui.theme.MedTextSecondary
 @Composable
 fun TodayScreen(
   uiState: TodayUiState,
+  config: AppConfig,
+  onEditMedication: (MedicationEntity) -> Unit,
+  onSoftDeleteMedication: (MedicationEntity) -> Unit,
+  onDeleteOneTimeLog: (Long) -> Unit,
+  onUpdateCheckup: (CheckupRecordEntity) -> Unit,
+  onDeleteCheckup: (Long) -> Unit,
   onSelectDate: (String) -> Unit,
   onGoToToday: () -> Unit,
   onOpenInventory: () -> Unit,
@@ -114,6 +126,8 @@ fun TodayScreen(
   modifier: Modifier = Modifier,
 ) {
   var statusDialogMed by remember { mutableStateOf<TodayItem.MedItem?>(null) }
+  var openedCheckup by remember { mutableStateOf<CheckupRecordEntity?>(null) }
+  var pendingDelete by remember { mutableStateOf<TodayItem?>(null) }
   var showDatePicker by remember { mutableStateOf(false) }
 
   Box(modifier = modifier.fillMaxSize().background(MedBg)) {
@@ -158,8 +172,8 @@ fun TodayScreen(
             ) {
               Text(
                 text =
-                  if (uiState.isViewingFuture) "正在预览未来服药计划 · 已按周期变频解析当日剂量"
-                  else "正在查看历史日期 · 点击条目可补录或修正状态",
+                  if (uiState.isViewingFuture) "可查看和编辑计划，暂不能打卡"
+                  else "点击任务查看详情，可补录或修改记录",
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                 color = if (uiState.isViewingFuture) MedGreenDark else MedBlue,
                 modifier = Modifier.weight(1f),
@@ -204,9 +218,9 @@ fun TodayScreen(
                 onToggleMed(item, true)
               }
             },
-            onOpenMedStatusSheet = { item ->
-              if (!uiState.isViewingFuture) statusDialogMed = item
-            },
+            onOpenMedStatusSheet = { statusDialogMed = it },
+            onOpenCheckup = { openedCheckup = it.checkup },
+            onRequestDelete = { pendingDelete = it },
             onToggleCheckup = { item ->
               if (!uiState.isViewingFuture) onToggleCheckup(item)
             },
@@ -241,14 +255,65 @@ fun TodayScreen(
   }
 
   statusDialogMed?.let { medItem ->
-    MedicationStatusDialog(
+    val medication = uiState.medications.find { it.id == medItem.log.medicationId }
+    MedicationTaskDetailDialog(
       item = medItem,
-      isHistoryMode = !uiState.isViewingToday,
+      isFutureDate = uiState.isViewingFuture,
+      onEditPlan = medication?.let { med ->
+        {
+          statusDialogMed = null
+          onEditMedication(med)
+        }
+      },
+      isHistoryMode = uiState.selectedDateIso < uiState.todayIso,
       onDismiss = { statusDialogMed = null },
       onSave = { status, actualTime, note, syncStock ->
         onSaveMedStatus(medItem, status, actualTime, note, syncStock)
         statusDialogMed = null
       },
+    )
+  }
+
+  openedCheckup?.let { checkup ->
+    CheckupDetailEditDialog(
+      config = config,
+      checkup = uiState.allCheckups.firstOrNull { it.id == checkup.id } ?: checkup,
+      hospitalHistory = uiState.hospitalHistory,
+      onSave = onUpdateCheckup,
+      onDelete = onDeleteCheckup,
+      onDismiss = { openedCheckup = null },
+    )
+  }
+
+  pendingDelete?.let { item ->
+    val log = (item as? TodayItem.MedItem)?.log
+    val oneTime = log != null && log.scheduleId == null && log.id > 0L
+    val medication = uiState.medications.find { it.id == log?.medicationId }
+    val stopPlan = item is TodayItem.MedItem && !oneTime
+    AlertDialog(
+      onDismissRequest = { pendingDelete = null },
+      title = { Text(if (stopPlan) "停用「${item.title}」？" else "删除「${item.title}」？") },
+      text = {
+        Text(when {
+          item is TodayItem.CheckupItem -> "删除就医计划后将取消提醒。"
+          oneTime -> "仅删除本次临时服药记录，库存不变。"
+          medication == null -> "服药计划已停用，历史打卡记录已保留。"
+          else -> "停用后不再提醒，历史已服打卡记录完整保留。"
+        })
+      },
+      confirmButton = {
+        if (!stopPlan || medication != null) {
+          TextButton(onClick = {
+            when (item) {
+              is TodayItem.CheckupItem -> onDeleteCheckup(item.checkup.id)
+              is TodayItem.MedItem -> if (oneTime) onDeleteOneTimeLog(item.log.id)
+                else medication?.let(onSoftDeleteMedication)
+            }
+            pendingDelete = null
+          }) { Text(if (stopPlan) "确认停用" else "确认删除", color = MedRed) }
+        }
+      },
+      dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
     )
   }
 
@@ -390,6 +455,8 @@ private fun TimeGroupSection(
   isFutureDate: Boolean,
   onToggleMed: (TodayItem.MedItem) -> Unit,
   onOpenMedStatusSheet: (TodayItem.MedItem) -> Unit,
+  onOpenCheckup: (TodayItem.CheckupItem) -> Unit,
+  onRequestDelete: (TodayItem) -> Unit,
   onToggleCheckup: (TodayItem.CheckupItem) -> Unit,
   onConfirmAll: () -> Unit,
 ) {
@@ -425,62 +492,66 @@ private fun TimeGroupSection(
     ) {
       Column {
         group.items.forEachIndexed { index, item ->
-          when (item) {
-            is TodayItem.MedItem -> {
-              val kind =
-                when {
-                  item.isVirtualUnrecorded && isPastDate -> TaskStatusKind.MISSED
-                  item.log.status == MedStatus.TAKEN -> TaskStatusKind.DONE
-                  item.log.status == MedStatus.DELAYED -> TaskStatusKind.DELAYED
-                  item.log.status == MedStatus.SKIPPED -> TaskStatusKind.SKIPPED
-                  item.log.status == MedStatus.MISSED -> TaskStatusKind.MISSED
-                  else -> TaskStatusKind.PENDING
+          key(item.key) {
+            SwipeToRevealDeleteRow(onDeleteClick = { onRequestDelete(item) }) {
+              when (item) {
+                is TodayItem.MedItem -> {
+                  val kind =
+                    when {
+                      item.isVirtualUnrecorded && isPastDate -> TaskStatusKind.MISSED
+                      item.log.status == MedStatus.TAKEN -> TaskStatusKind.DONE
+                      item.log.status == MedStatus.DELAYED -> TaskStatusKind.DELAYED
+                      item.log.status == MedStatus.SKIPPED -> TaskStatusKind.SKIPPED
+                      item.log.status == MedStatus.MISSED -> TaskStatusKind.MISSED
+                      else -> TaskStatusKind.PENDING
+                    }
+                  val statusHint =
+                    when {
+                      item.isVirtualUnrecorded && isPastDate -> " · 未记录"
+                      item.log.status == MedStatus.DELAYED -> " · 已推迟"
+                      item.log.status == MedStatus.SKIPPED -> " · 已跳过"
+                      item.log.status == MedStatus.MISSED -> " · 漏服"
+                      item.log.actualTakenAt != null && item.log.status == MedStatus.TAKEN && isPastDate ->
+                        " · 实服 ${DateUtils.formatTime(item.log.actualTakenAt)}"
+                      else -> ""
+                    }
+                  val noteHint = if (item.log.note.isNotBlank()) " (${item.log.note})" else ""
+                  TodayTaskRow(
+                    icon = Icons.Rounded.Medication,
+                    iconBg = MedRedSoft,
+                    iconTint = MedRed,
+                    title = item.title,
+                    subtitle = "${item.subtitle}$statusHint$noteHint",
+                    badgeText =
+                      if (item.isVirtualUnrecorded && isPastDate) "未记录"
+                      else item.remainingCount?.let { "余 ${QuantityFormatter.formatWithUnit(it, item.unit)}" },
+                    badgeIsAlert = item.isLowStock || (item.isVirtualUnrecorded && isPastDate),
+                    statusKind = kind,
+                    onRowClick = { onOpenMedStatusSheet(item) },
+                    onCheckClick = { onToggleMed(item) },
+                    checkTag = "today_check_${item.key}",
+                  )
                 }
-              val statusHint =
-                when {
-                  item.isVirtualUnrecorded && isPastDate -> " · 未记录"
-                  item.log.status == MedStatus.DELAYED -> " · 已推迟"
-                  item.log.status == MedStatus.SKIPPED -> " · 已跳过"
-                  item.log.status == MedStatus.MISSED -> " · 漏服"
-                  item.log.actualTakenAt != null && item.log.status == MedStatus.TAKEN && isPastDate ->
-                    " · 实服 ${DateUtils.formatTime(item.log.actualTakenAt)}"
-                  else -> ""
-                }
-              val noteHint = if (item.log.note.isNotBlank()) " (${item.log.note})" else ""
-              TodayTaskRow(
-                icon = Icons.Rounded.Medication,
-                iconBg = MedRedSoft,
-                iconTint = MedRed,
-                title = item.title,
-                subtitle = "${item.subtitle}$statusHint$noteHint",
-                badgeText =
-                  if (item.isVirtualUnrecorded && isPastDate) "未记录"
-                  else item.remainingCount?.let { "余 ${QuantityFormatter.formatWithUnit(it, item.unit)}" },
-                badgeIsAlert = item.isLowStock || (item.isVirtualUnrecorded && isPastDate),
-                statusKind = kind,
-                onRowClick = { onOpenMedStatusSheet(item) },
-                onCheckClick = { onToggleMed(item) },
-                checkTag = "today_check_${item.key}",
-              )
+                is TodayItem.CheckupItem ->
+                  TodayTaskRow(
+                    icon = Icons.Rounded.Science,
+                    iconBg = MedBlueSoft,
+                    iconTint = MedBlue,
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    badgeText = AppointmentType.shortLabel(item.checkup.appointmentType),
+                    badgeIsAlert = false,
+                    statusKind =
+                      when (item.checkup.status) {
+                        CheckupStatus.DONE -> TaskStatusKind.DONE
+                        else -> TaskStatusKind.PENDING
+                      },
+                    onRowClick = { onOpenCheckup(item) },
+                    onCheckClick = { onToggleCheckup(item) },
+                    checkTag = "today_check_${item.key}",
+                  )
+              }
             }
-            is TodayItem.CheckupItem ->
-              TodayTaskRow(
-                icon = Icons.Rounded.Science,
-                iconBg = MedBlueSoft,
-                iconTint = MedBlue,
-                title = item.title,
-                subtitle = item.subtitle,
-                badgeText = null,
-                badgeIsAlert = false,
-                statusKind =
-                  when (item.checkup.status) {
-                    CheckupStatus.DONE -> TaskStatusKind.DONE
-                    else -> TaskStatusKind.PENDING
-                  },
-                onRowClick = { onToggleCheckup(item) },
-                onCheckClick = { onToggleCheckup(item) },
-                checkTag = "today_check_${item.key}",
-              )
           }
 
           if (index < group.items.lastIndex) {
@@ -721,12 +792,15 @@ private fun TodayEmptyCard(
 }
 
 @Composable
-private fun MedicationStatusDialog(
+private fun MedicationTaskDetailDialog(
+  isFutureDate: Boolean,
+  onEditPlan: (() -> Unit)?,
   item: TodayItem.MedItem,
   isHistoryMode: Boolean,
   onDismiss: () -> Unit,
   onSave: (status: String, actualTimeOfDay: String?, note: String, syncStock: Boolean) -> Unit,
 ) {
+  var editing by remember { mutableStateOf(false) }
   var selectedStatus by remember {
     mutableStateOf(
       if (item.isVirtualUnrecorded && isHistoryMode) MedStatus.TAKEN else item.log.status
@@ -747,7 +821,7 @@ private fun MedicationStatusDialog(
     containerColor = MedSurface,
     title = {
       Text(
-        text = if (isHistoryMode) "补录 / 修改记录 · ${item.title}" else item.title,
+        text = if (editing) "编辑记录 · ${item.title}" else item.title,
         style = MaterialTheme.typography.titleMedium,
         color = MedTextPrimary,
       )
@@ -763,57 +837,81 @@ private fun MedicationStatusDialog(
           color = MedTextSecondary,
         )
 
-        CompactDropdownField("打卡状态", FormPresets.statuses[selectedStatus] ?: "待服", FormPresets.statuses.values.toList(),
-          { i, _ -> selectedStatus = FormPresets.statuses.keys.elementAt(i) })
-        if (needsTime) {
-          EditableDropdownField("实际服药时间", actualTime, MedicationEnums.TIME_PRESETS.asOptions(),
-            { actualTime = it }, isError = normalizedTime == null)
-        }
-        EditableDropdownField("备注原因", note, FormPresets.logNotes.asOptions(), { note = it })
+        if (!editing) {
+          val status = if (item.isVirtualUnrecorded && isHistoryMode) "未记录"
+            else FormPresets.statuses[item.log.status] ?: "待服"
+          val actual = item.log.actualTakenAt?.let { DateUtils.formatFullDateTime(it) } ?: "未记录"
+          val remaining = item.remainingCount?.let { QuantityFormatter.formatWithUnit(it, item.unit) } ?: "未关联库存"
+          Surface(color = MedSurfaceMuted, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text("规格  ${item.log.specSnapshot.ifBlank { "未填写" }}")
+              Text("打卡状态  $status")
+              Text("实服时间  $actual")
+              Text("备注  ${item.log.note.ifBlank { "无" }}")
+              Text("当前余量  $remaining")
+            }
+          }
+        } else {
+          CompactDropdownField("打卡状态", FormPresets.statuses[selectedStatus] ?: "待服", FormPresets.statuses.values.toList(),
+            { i, _ -> selectedStatus = FormPresets.statuses.keys.elementAt(i) })
+          if (needsTime) {
+            EditableDropdownField("实际服药时间", actualTime, MedicationEnums.TIME_PRESETS.asOptions(),
+              { actualTime = it }, isError = normalizedTime == null)
+          }
+          EditableDropdownField("备注原因", note, FormPresets.logNotes.asOptions(), { note = it })
 
-        // 历史补录/修改库存同步开关（防重复扣药）
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = MedSurfaceMuted,
-          modifier = Modifier.fillMaxWidth().clickable { syncStock = !syncStock },
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+          // 历史补录/修改库存同步开关（防重复扣药）
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MedSurfaceMuted,
+            modifier = Modifier.fillMaxWidth().clickable { syncStock = !syncStock },
           ) {
-            Checkbox(
-              checked = syncStock,
-              onCheckedChange = { syncStock = it },
-              colors = CheckboxDefaults.colors(checkedColor = MedRed),
-              modifier = Modifier.testTag("sync_stock_checkbox"),
-            )
-            Column {
-              Text(
-                "同步更新当前药品库存",
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = MedTextPrimary,
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Checkbox(
+                checked = syncStock,
+                onCheckedChange = { syncStock = it },
+                colors = CheckboxDefaults.colors(checkedColor = MedRed),
+                modifier = Modifier.testTag("sync_stock_checkbox"),
               )
-              Text(
-                "若已手动校准余量，可取消勾选仅修正记录",
-                style = MaterialTheme.typography.labelSmall,
-                color = MedTextSecondary,
-              )
+              Column {
+                Text(
+                  "同步更新当前药品库存",
+                  style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                  color = MedTextPrimary,
+                )
+                Text(
+                  "若已手动校准余量，可取消勾选仅修正记录",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MedTextSecondary,
+                )
+              }
             }
           }
         }
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) { Text("取消", color = MedTextSecondary) }
+      if (editing) {
+        TextButton(onClick = onDismiss) { Text("取消") }
+      } else if (onEditPlan != null) {
+        TextButton(onClick = onEditPlan) { Text("编辑服药计划") }
+      } else if (!isFutureDate) {
+        TextButton(onClick = onDismiss) { Text("关闭") }
+      }
     },
     confirmButton = {
-      Button(
-        enabled = selectedStatus != MedStatus.PENDING && (!needsTime || normalizedTime != null),
-        onClick = { onSave(selectedStatus, normalizedTime, note.trim(), syncStock) },
-        colors = ButtonDefaults.buttonColors(containerColor = MedRed),
-        modifier = Modifier.testTag("save_log_status_button"),
-      ) {
-        Text("保存")
+      when {
+        isFutureDate -> TextButton(onClick = onDismiss) { Text("关闭") }
+        !editing -> Button(onClick = { editing = true }) { Text("编辑记录") }
+        else -> Button(
+          enabled = selectedStatus != MedStatus.PENDING && (!needsTime || normalizedTime != null),
+          onClick = { onSave(selectedStatus, normalizedTime, note.trim(), syncStock) },
+          colors = ButtonDefaults.buttonColors(containerColor = MedRed),
+          modifier = Modifier.testTag("save_log_status_button"),
+        ) { Text("保存") }
       }
     },
   )

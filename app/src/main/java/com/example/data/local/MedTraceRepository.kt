@@ -35,7 +35,14 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
   fun observeVitals(type: String): Flow<List<VitalRecordEntity>> =
     db.vitalDao().observeVitalsByType(type)
 
-  suspend fun recordHospitalUsed(rawName: String) {
+  suspend fun deleteMedicationLog(id: Long) = db.logDao().deleteById(id)
+
+  suspend fun recordHospitalUsed(
+    rawName: String,
+    address: String = "",
+    latitude: Double? = null,
+    longitude: Double? = null,
+  ) {
     val clean = rawName.trim()
     if (clean.isEmpty()) return
     val existing = db.hospitalHistoryDao().findByName(clean)
@@ -43,6 +50,9 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
       .upsert(
         HospitalHistoryEntity(
           name = clean,
+          address = address.ifBlank { existing?.address.orEmpty() },
+          latitude = latitude ?: existing?.latitude,
+          longitude = longitude ?: existing?.longitude,
           usageCount = (existing?.usageCount ?: 0) + 1,
           lastUsedAt = System.currentTimeMillis(),
         )
@@ -504,6 +514,11 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
     scheduledTime: String,
     reminderEnabled: Boolean = true,
     reminderLeadMinutes: Int = 0,
+    appointmentType: String = AppointmentType.CHECKUP,
+    hospitalAddress: String = "",
+    hospitalLat: Double? = null,
+    hospitalLon: Double? = null,
+    resultSummary: String = "",
   ) =
     withContext(Dispatchers.IO) {
       db.withTransaction {
@@ -511,8 +526,13 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
           .insert(
             CheckupRecordEntity(
               title = title,
-              hospital = hospital.trim().ifBlank { "市人民医院" },
-              location = location.trim().ifBlank { "门诊部" },
+              hospital = hospital.trim(),
+              location = location.trim(),
+              appointmentType = appointmentType,
+              hospitalAddress = hospitalAddress,
+              hospitalLat = hospitalLat,
+              hospitalLon = hospitalLon,
+              resultSummary = resultSummary,
               scheduledDate = scheduledDate,
               scheduledTime = scheduledTime,
               scheduledAt = DateUtils.epochForIsoAndTime(scheduledDate, scheduledTime),
@@ -520,7 +540,7 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
               reminderLeadMinutes = reminderLeadMinutes.coerceAtLeast(0),
             )
           )
-        recordHospitalUsed(hospital)
+        recordHospitalUsed(hospital, hospitalAddress, hospitalLat, hospitalLon)
       }
     }
 
@@ -532,7 +552,7 @@ class MedTraceRepository(private val db: MedTraceDatabase) {
             scheduledAt = DateUtils.epochForIsoAndTime(checkup.scheduledDate, checkup.scheduledTime)
           )
         db.checkupDao().update(updated)
-        recordHospitalUsed(checkup.hospital)
+        recordHospitalUsed(checkup.hospital, checkup.hospitalAddress, checkup.hospitalLat, checkup.hospitalLon)
       }
     }
 

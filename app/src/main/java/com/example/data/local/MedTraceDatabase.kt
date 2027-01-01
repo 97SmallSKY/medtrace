@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
       HospitalHistoryEntity::class,
       DrugCatalogEntity::class,
     ],
-  version = 6,
+  version = 7,
   exportSchema = false,
 )
 abstract class MedTraceDatabase : RoomDatabase() {
@@ -135,6 +135,19 @@ abstract class MedTraceDatabase : RoomDatabase() {
         }
       }
 
+    val MIGRATION_6_7 =
+      object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE checkup_records ADD COLUMN appointmentType TEXT NOT NULL DEFAULT 'CHECKUP'")
+          db.execSQL("ALTER TABLE checkup_records ADD COLUMN hospitalAddress TEXT NOT NULL DEFAULT ''")
+          db.execSQL("ALTER TABLE checkup_records ADD COLUMN hospitalLat REAL")
+          db.execSQL("ALTER TABLE checkup_records ADD COLUMN hospitalLon REAL")
+          db.execSQL("ALTER TABLE hospital_history ADD COLUMN address TEXT NOT NULL DEFAULT ''")
+          db.execSQL("ALTER TABLE hospital_history ADD COLUMN latitude REAL")
+          db.execSQL("ALTER TABLE hospital_history ADD COLUMN longitude REAL")
+        }
+      }
+
     fun getInstance(context: Context): MedTraceDatabase =
       instance
         ?: synchronized(this) {
@@ -145,7 +158,7 @@ abstract class MedTraceDatabase : RoomDatabase() {
               MedTraceDatabase::class.java,
               "medtrace.db",
             )
-              .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+              .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
               .build()
               .also { instance = it }
           }

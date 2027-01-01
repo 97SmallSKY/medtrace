@@ -87,6 +87,7 @@ import com.example.ui.AdherenceSummary
 import com.example.ui.AiConsultMode
 import com.example.ui.AiConsultationViewModel
 import com.example.ui.TodayUiState
+import com.example.ui.components.MarkdownText
 import com.example.ui.theme.MedAmber
 import com.example.ui.theme.MedAmberSoft
 import com.example.ui.theme.MedBg
@@ -925,11 +926,11 @@ private fun ChatMessageItem(
       modifier = Modifier.padding(start = if (isUser) 48.dp else 0.dp, end = if (isUser) 0.dp else 20.dp),
     ) {
       Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-          text = message.contentMarkdown,
-          style = MaterialTheme.typography.bodyMedium,
-          color = if (isUser) Color.White else MedTextPrimary,
-        )
+        if (isUser) {
+          Text(message.contentMarkdown, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+        } else {
+          MarkdownText(message.contentMarkdown)
+        }
         if (!isUser) {
           HorizontalDivider(color = MedDivider.copy(alpha = 0.6f))
           Row(

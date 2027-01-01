@@ -175,9 +175,90 @@ object MedicationEnums {
   val OVERDUE_GRACE_PRESETS: List<Int> = listOf(30, 60, 90, 120)
 }
 
+object AppointmentType {
+  const val CONSULTATION = "CONSULTATION"
+  const val FOLLOW_UP = "FOLLOW_UP"
+  const val CHECKUP = "CHECKUP"
+  const val PHYSICAL_EXAM = "PHYSICAL_EXAM"
+  val labels = mapOf(
+    CONSULTATION to "问诊（初诊）", FOLLOW_UP to "复查（复诊）",
+    CHECKUP to "检查", PHYSICAL_EXAM to "体检",
+  )
+
+  fun shortLabel(type: String) = labels[type]?.substringBefore('（') ?: "检查"
+}
+
+data class ParsedRegistrationSms(
+  val appointmentType: String,
+  val hospital: String,
+  val department: String,
+  val title: String,
+  val date: String,
+  val time: String,
+  val note: String,
+)
+
+object RegistrationSmsParser {
+  private val datePattern = Regex("""(\d{4})[-年](\d{1,2})[-月](\d{1,2})日?""")
+  private val timePattern = Regex("""(上午|下午|晚上)?\s*(\d{1,2})[:：]([0-5]\d)(?:\s*[~～至-]\s*\d{1,2}[:：]\d{2})?""")
+  private val hospitalPattern = Regex("""[\p{IsHan}A-Za-z0-9·]+?(?:医院|卫生服务中心|妇幼保健院)(?:（[^）]+）|\([^)]+\))?""")
+  private val departmentPattern = Regex("""(?:科室|地点|门诊)[:：]\s*([^，,。；;\s|]+)|[\p{IsHan}]+?(?:科门诊|科|体检中心)(?=[，,。；;\s|]|$)""")
+
+  fun parse(text: String): ParsedRegistrationSms? {
+    val type = when {
+      "复查" in text || "复诊" in text -> AppointmentType.FOLLOW_UP
+      "体检" in text -> AppointmentType.PHYSICAL_EXAM
+      else -> AppointmentType.CONSULTATION
+    }
+    val input = text.replace('｜', '|')
+    val appointmentLabel = Regex("(?:候诊|就诊|复诊|体检|预约)(?:日期|时间)").find(input)
+    val dateMatch = appointmentLabel?.let { datePattern.find(input, it.range.last + 1) }
+      ?: datePattern.find(input) ?: return null
+    val (year, month, day) = dateMatch.destructured
+    val date = "$year-${month.padStart(2, '0')}-${day.padStart(2, '0')}"
+    val format = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA)
+    format.isLenient = false
+    format.parse(date, java.text.ParsePosition(0)) ?: return null
+    val timeMatch = timePattern.find(input, dateMatch.range.last + 1) ?: return null
+    val (period, hour, minute) = timeMatch.destructured
+    var hours = hour.toInt()
+    if (hours > 23) return null
+    if (period in listOf("下午", "晚上") && hours < 12) hours += 12
+    val time = "${hours.toString().padStart(2, '0')}:$minute"
+    val hospitalText = input.replace(datePattern, " ")
+      .replace(Regex("预约了?|挂号成功|请于|前往|就诊于|您已成功|您已|成功|在"), " ")
+    val hospital = hospitalPattern.find(hospitalText)?.value.orEmpty()
+    val parts = input.split('|')
+    val department = parts.getOrNull(1)?.substringBefore('，')?.trim() ?: run {
+      val match = departmentPattern.find(input.replace(hospitalPattern, " "))
+      match?.groups?.get(1)?.value ?: match?.value.orEmpty()
+    }
+    if (hospital.isEmpty() && department.isEmpty()) return null
+    val note = listOfNotNull(
+      Regex("特需号|专家号|普通号|专科号|知名专家").find(input)?.value,
+      timeMatch.value.trim().takeIf { it.count { ch -> ch == ':' || ch == '：' } > 1 }?.let { "候诊 $it" },
+      Regex("""[^，,。；;\n|]*取号[^，,。；;\n|]*""").find(input)?.value?.take(60),
+    ).joinToString(" · ")
+    return ParsedRegistrationSms(type, hospital, department, department + AppointmentType.shortLabel(type), date, time, note)
+  }
+}
+
 object CheckupEnums {
+  fun presetItemsFor(appointmentType: String) = when (appointmentType) {
+    AppointmentType.CONSULTATION -> listOf("初诊问诊", "普通门诊", "专家门诊")
+    AppointmentType.FOLLOW_UP -> listOf("门诊复诊", "术后复查", "复诊开药", "复查报告")
+    AppointmentType.PHYSICAL_EXAM -> listOf("年度体检", "入职体检", "专项体检")
+    else -> PRESET_ITEMS
+  }
+
+  fun locationsFor(appointmentType: String) = when (appointmentType) {
+    AppointmentType.CONSULTATION, AppointmentType.FOLLOW_UP -> listOf("门诊部", "专家门诊") + MedicalDepartments.ALL.dropLast(1)
+    AppointmentType.PHYSICAL_EXAM -> listOf("体检中心", "健康管理中心")
+    else -> FormPresets.locations
+  }
+
   val PRESET_ITEMS: List<String> =
-    listOf("血常规", "肝肾功能", "血脂四项", "糖化血红蛋白", "心电图", "胸部CT", "腹部B超", "年度体检")
+    listOf("血常规", "肝肾功能", "血脂四项", "糖化血红蛋白", "心电图", "胸部CT", "腹部B超")
 
   val TIME_PRESETS: List<String> = listOf("08:00", "08:30", "09:30", "12:30", "14:00", "16:00")
 

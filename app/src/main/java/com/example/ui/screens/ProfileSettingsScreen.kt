@@ -33,11 +33,9 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Person
@@ -52,6 +50,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -386,7 +385,7 @@ fun ProfileSettingsScreen(
         title = "AI 接口配置",
       ) {
         SettingsValueRow(
-          label = "服务器 Base URL",
+          label = "服务地址",
           value = config.aiBaseUrl.ifBlank { "未配置" },
           onClick = {
             settingsViewModel.clearAiTestState()
@@ -396,7 +395,7 @@ fun ProfileSettingsScreen(
         )
         HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
         SettingsStatusRow(
-          label = "Token 状态",
+          label = "密钥状态",
           isPositive = config.aiBearerToken.isNotBlank(),
           positiveText = "已配置",
           negativeText = "未配置",
@@ -443,7 +442,7 @@ fun ProfileSettingsScreen(
         )
         HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
         SettingsStatusRow(
-          label = "鉴权 Token",
+          label = "访问密钥",
           isPositive = config.imageBearerToken.isNotBlank(),
           positiveText = "已配置",
           negativeText = "未填 / 公开",
@@ -456,14 +455,14 @@ fun ProfileSettingsScreen(
       }
     }
 
-    // 3.5 自建数据同步（REST API / 后端对接 PG）
+    // 3.5 云端数据备份与同步
     item(key = "sync_server_card", contentType = "card") {
       SettingsSectionCard(
         icon = Icons.Rounded.Sync,
-        title = "自建数据同步（REST API / PG）",
+        title = "云端数据备份与同步",
       ) {
         SettingsValueRow(
-          label = "同步服务 Base URL",
+          label = "云端地址",
           value = config.syncBaseUrl.ifBlank { "未配置" },
           onClick = {
             settingsViewModel.clearSyncTestState()
@@ -473,7 +472,7 @@ fun ProfileSettingsScreen(
         )
         HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
         SettingsStatusRow(
-          label = "同步 Token",
+          label = "同步密钥",
           isPositive = config.syncBearerToken.isNotBlank(),
           positiveText = "已配置",
           negativeText = "未配置",
@@ -490,7 +489,7 @@ fun ProfileSettingsScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("启用自建数据同步", style = MaterialTheme.typography.bodyLarge, color = MedTextPrimary)
+            Text("自动备份到云端", style = MaterialTheme.typography.bodyLarge, color = MedTextPrimary)
             Text(
               "进入前台时上传健康记录和 AI 对话，仅手动恢复",
               style = MaterialTheme.typography.labelSmall,
@@ -520,11 +519,11 @@ fun ProfileSettingsScreen(
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             Icon(Icons.Rounded.NetworkCheck, contentDescription = null, tint = MedBlue, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("测试连通性（GET /health）", style = MaterialTheme.typography.labelLarge, color = MedBlue)
+            Text("测试云端连接", style = MaterialTheme.typography.labelLarge, color = MedBlue)
           }
         }
         BackupActions(settingsState, settingsViewModel)
-        if (settingsState.syncTestState !is TestBadgeState.Idle) {
+        if (settingsState.syncTestState is TestBadgeState.Testing || settingsState.syncTestState is TestBadgeState.Error) {
           Spacer(modifier = Modifier.height(8.dp))
           TestStatusBanner(settingsState.syncTestState)
         }
@@ -538,14 +537,14 @@ fun ProfileSettingsScreen(
         title = "诊断与日志同步",
       ) {
         SettingsValueRow(
-          label = "日志上报地址",
+          label = "日志同步地址",
           value = config.logUploadUrl.ifBlank { "未配置" },
           onClick = { showLogConfigDialog = true },
           testTag = "settings_log_url_row",
         )
         HorizontalDivider(color = MedDivider.copy(alpha = 0.7f))
         SettingsStatusRow(
-          label = "日志鉴权 Token",
+          label = "日志同步密钥",
           isPositive = config.logBearerToken.isNotBlank(),
           positiveText = "已配置",
           negativeText = "未配置",
@@ -561,7 +560,7 @@ fun ProfileSettingsScreen(
           Column(modifier = Modifier.weight(1f)) {
             Text("自动同步日志", style = MaterialTheme.typography.bodyLarge, color = MedTextPrimary)
             Text(
-              "启动或回到前台时若有待传日志且联网，静默增量上报一次",
+              "打开应用时，自动上传新增日志",
               style = MaterialTheme.typography.labelSmall,
               color = MedTextSecondary,
             )
@@ -587,18 +586,18 @@ fun ProfileSettingsScreen(
         ) {
           Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-              text = "待传 ${logSnapshot.pendingCount} 条 · 本地共 ${logSnapshot.totalCount} 条 · 上次上报：${formatLastUploadedTime(logSnapshot.lastUploadedAt)}",
+              text = "本地共 ${logSnapshot.totalCount} 条日志 · ${if (logSnapshot.pendingCount == 0) "已全部同步" else "待同步 ${logSnapshot.pendingCount} 条"}",
               style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
               color = MedTextPrimary,
             )
             Text(
-              text = "设备标识：${logSnapshot.installId.ifBlank { "--" }} · 已传游标 #${logSnapshot.lastUploadedSeq}",
+              text = "上次同步：${formatLastUploadedTime(logSnapshot.lastUploadedAt)}",
               style = MaterialTheme.typography.labelSmall,
               color = MedTextSecondary,
             )
           }
         }
-        if (settingsState.logUploadState !is TestBadgeState.Idle) {
+        if (settingsState.logUploadState is TestBadgeState.Error) {
           Spacer(modifier = Modifier.height(8.dp))
           TestStatusBanner(settingsState.logUploadState)
         }
@@ -607,6 +606,7 @@ fun ProfileSettingsScreen(
           val isUploading = settingsState.logUploadState is TestBadgeState.Testing
           Button(
             enabled = !isUploading,
+            contentPadding = PaddingValues(horizontal = 8.dp),
             onClick = { settingsViewModel.uploadDiagnosticLogsManual() },
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = MedRed, contentColor = MedSurface),
@@ -614,24 +614,19 @@ fun ProfileSettingsScreen(
           ) {
             if (isUploading) {
               CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MedSurface)
-            } else {
-              Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("一键上传日志", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            Text("上传日志", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
           }
-          Surface(
+          OutlinedButton(
             onClick = { showLogViewerDialog = true },
+            contentPadding = PaddingValues(horizontal = 8.dp),
             shape = RoundedCornerShape(14.dp),
-            color = MedSurface,
             border = BorderStroke(1.dp, MedDivider),
             modifier = Modifier.weight(1f).height(48.dp).testTag("settings_view_logs_button"),
           ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-              Icon(Icons.AutoMirrored.Rounded.ListAlt, contentDescription = null, tint = MedTextPrimary, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("查看 / 清空日志", style = MaterialTheme.typography.labelLarge, color = MedTextPrimary, maxLines = 1)
-            }
+            Text("查看日志", style = MaterialTheme.typography.labelLarge, color = MedTextPrimary,
+              maxLines = 1, softWrap = false)
           }
         }
       }

@@ -280,11 +280,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       ServerConnectionTester.fetchAvailableModels(effectiveUrl, effectiveToken).fold(
         onSuccess = { models ->
           _fetchedModels.value = models
-          _aiTestState.value = TestBadgeState.Success("已拉取 ${models.size} 个可用模型")
+          _aiTestState.value = TestBadgeState.Idle
+          _feedbackMessage.value = "找到 ${models.size} 个可用模型"
           DiagnosticLogger.info(LogTag.AI, "拉取模型列表成功: url=$effectiveUrl, count=${models.size}")
         },
         onFailure = { err ->
-          _aiTestState.value = TestBadgeState.Error("拉取模型失败：${err.localizedMessage ?: "网络异常"}")
+          _aiTestState.value = TestBadgeState.Error("无法获取模型，请检查网络和密钥")
           DiagnosticLogger.error(LogTag.AI, "拉取模型列表失败: url=$effectiveUrl", throwable = err)
         },
       )
@@ -300,8 +301,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       val effectiveToken = tokenInput.ifBlank { current.aiBearerToken }
       val effectiveModel = model.ifBlank { current.aiModel }
       when (val result = ServerConnectionTester.testAiServer(effectiveUrl, effectiveToken, effectiveModel)) {
-        is ConnectionTestResult.Success -> _aiTestState.value = TestBadgeState.Success(result.message)
-        is ConnectionTestResult.Error -> _aiTestState.value = TestBadgeState.Error(result.message)
+        is ConnectionTestResult.Success -> {
+          _aiTestState.value = TestBadgeState.Idle
+          _feedbackMessage.value = "AI 服务连接正常"
+        }
+        is ConnectionTestResult.Error -> _aiTestState.value = TestBadgeState.Error("AI 服务连接失败，请检查网络、地址和密钥")
       }
     }
   }
@@ -331,8 +335,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       val effectiveUrl = baseUrl.ifBlank { current.imageBaseUrl }
       val effectiveToken = tokenInput.ifBlank { current.imageBearerToken }
       when (val result = ServerConnectionTester.testImageServer(effectiveUrl, effectiveToken)) {
-        is ConnectionTestResult.Success -> _imageTestState.value = TestBadgeState.Success(result.message)
-        is ConnectionTestResult.Error -> _imageTestState.value = TestBadgeState.Error(result.message)
+        is ConnectionTestResult.Success -> {
+          _imageTestState.value = TestBadgeState.Idle
+          _feedbackMessage.value = "图片服务连接正常"
+        }
+        is ConnectionTestResult.Error -> _imageTestState.value = TestBadgeState.Error("图片服务连接失败，请检查网络、地址和密钥")
       }
     }
   }
@@ -341,7 +348,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     _imageTestState.value = TestBadgeState.Idle
   }
 
-  // --- 自建数据同步配置（REST API / PG） ---
+  // --- 云端备份与同步 ---
 
   fun refreshLocalBackups() {
     viewModelScope.launch(Dispatchers.IO) {
@@ -354,10 +361,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     _backupState.value = TestBadgeState.Testing
     viewModelScope.launch {
       _backupState.value = runCatching { withContext(Dispatchers.IO) { action() } }.fold(
-        onSuccess = { TestBadgeState.Success(it) },
+        onSuccess = {
+          _feedbackMessage.value = it
+          TestBadgeState.Idle
+        },
         onFailure = {
           if (it is CancellationException) throw it
-          TestBadgeState.Error(it.localizedMessage ?: "备份或恢复失败")
+          TestBadgeState.Error("备份或恢复失败，请检查网络、密钥或备份文件")
         },
       )
       refreshLocalBackups()
@@ -368,7 +378,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val archive = CloudArchiveSyncManager.exportArchiveJson(database)
     if (archive.keys().asSequence().all { archive.getJSONArray(it).length() == 0 }) return "本地暂无记录，未上传"
     val receipt = syncClient.pushChanges(config.syncBaseUrl, config.syncBearerToken, archive).getOrThrow()
-    return "云端已接收 ${receipt.acceptedCount} 条记录，版本 ${receipt.revision}"
+    return "已备份到云端（共 ${receipt.acceptedCount} 条健康记录）"
   }
 
   fun pushCloudBackupManual() = runBackup { push(configStore.getCurrentConfig()) }
@@ -378,7 +388,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val snapshot = syncClient.pullChanges(config.syncBaseUrl, config.syncBearerToken).getOrThrow()
     val archive = snapshot.archive ?: return@runBackup "云端暂无备份，本地记录未变动"
     val count = CloudArchiveSyncManager.mergeArchiveJsonNonDestructive(app, database, archive)
-    "已从云端版本 ${snapshot.revision} 合并 $count 条记录"
+    "已从云端合并 $count 条健康记录"
   }
 
   fun restoreLatestLocalDbBackup(backup: File? = null) = runBackup {
@@ -400,14 +410,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   fun saveSyncServerConfig(baseUrl: String, tokenInput: String?, enabled: Boolean) {
     val cleanUrl = UrlValidator.normalizeBaseUrl(baseUrl)
     if (cleanUrl.isNotEmpty() && !UrlValidator.isValidHttpUrl(cleanUrl)) {
-      _feedbackMessage.value = "请输入合法的 http:// 或 https:// 同步服务器地址"
+      _feedbackMessage.value = "云端地址格式有误，请检查后重试"
       return
     }
     viewModelScope.launch {
       configStore.updateSyncServerConfig(cleanUrl, tokenInput, enabled)
       _syncTestState.value = TestBadgeState.Idle
       DiagnosticLogger.info(LogTag.SYNC, "更新自建同步配置: baseUrl=$cleanUrl, enabled=$enabled")
-      _feedbackMessage.value = "已加密保存自建同步配置"
+      _feedbackMessage.value = "已保存云端同步设置"
     }
   }
 
@@ -415,7 +425,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch {
       configStore.updateSyncEnabled(enabled)
       DiagnosticLogger.info(LogTag.SYNC, "切换自建同步开关: enabled=$enabled")
-      _feedbackMessage.value = if (enabled) "已开启前台自动备份" else "已关闭自建同步"
+      _feedbackMessage.value = if (enabled) "已开启前台自动备份" else "已关闭自动备份"
     }
   }
 
@@ -426,8 +436,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
       val effectiveUrl = baseUrl.ifBlank { current.syncBaseUrl }
       val effectiveToken = tokenInput.ifBlank { current.syncBearerToken }
       when (val result = syncClient.checkHealth(effectiveUrl, effectiveToken)) {
-        is ConnectionTestResult.Success -> _syncTestState.value = TestBadgeState.Success(result.message)
-        is ConnectionTestResult.Error -> _syncTestState.value = TestBadgeState.Error(result.message)
+        is ConnectionTestResult.Success -> {
+          _syncTestState.value = TestBadgeState.Idle
+          _feedbackMessage.value = "云端同步连接正常"
+        }
+        is ConnectionTestResult.Error -> _syncTestState.value = TestBadgeState.Error("云端同步连接失败，请检查网络、地址和密钥")
       }
     }
   }
@@ -451,7 +464,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             LogTag.UI,
             "JSON 配置增量导入成功: sections=$sectionsText, fieldCount=${summary.updatedFieldCount}",
           )
-          _feedbackMessage.value = "已增量合并 ${summary.updatedFieldCount} 项配置（$sectionsText）"
+          _feedbackMessage.value = "已更新 ${summary.updatedFieldCount} 项设置（$sectionsText）"
           if ("自建同步" in summary.updatedSections && JSONObject(rawJson).optJSONObject("syncServer")?.optBoolean("enabled") == true) {
             triggerForegroundCloudSync(fromImport = true)
           }
@@ -475,14 +488,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
   fun saveLogServerConfig(uploadUrl: String, tokenInput: String?, autoSyncEnabled: Boolean) {
     val cleanUrl = uploadUrl.trim()
     if (cleanUrl.isNotEmpty() && !UrlValidator.isValidHttpUrl(cleanUrl)) {
-      _feedbackMessage.value = "请输入合法的 http:// 或 https:// 日志上报地址"
+      _feedbackMessage.value = "日志同步地址格式有误，请检查后重试"
       return
     }
     viewModelScope.launch {
       configStore.updateLogServerConfig(cleanUrl, tokenInput, autoSyncEnabled)
       _logUploadState.value = TestBadgeState.Idle
       DiagnosticLogger.info(LogTag.SYNC, "更新日志上报配置: uploadUrl=$cleanUrl, autoSyncEnabled=$autoSyncEnabled")
-      _feedbackMessage.value = "已加密保存日志上报配置"
+      _feedbackMessage.value = "已保存日志同步设置"
     }
   }
 
@@ -500,46 +513,34 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch {
       val cfg = configStore.getCurrentConfig()
       if (cfg.logUploadUrl.isBlank()) {
-        _logUploadState.value = TestBadgeState.Error("请先配置日志上报地址（uploadUrl）")
-        _feedbackMessage.value = "请先配置日志上报地址"
+        _logUploadState.value = TestBadgeState.Error("请先填写日志同步地址")
         return@launch
       }
       _logUploadState.value = TestBadgeState.Testing
-      when (
-        val result =
-          DiagnosticLogUploader.uploadPendingLogs(
-            uploadUrl = cfg.logUploadUrl,
-            bearerToken = cfg.logBearerToken,
-          )
-      ) {
-        LogUploadResult.NothingToUpload -> {
-          _logUploadState.value = TestBadgeState.Success("当前无待传日志（已是最新状态）")
-          _feedbackMessage.value = "没有需要上传的新日志"
-        }
-        is LogUploadResult.Success -> {
-          val msg = "已上传 ${result.uploadedCount} 条日志（HTTP ${result.httpCode}，游标 #${result.lastSeq}）"
-          _logUploadState.value = TestBadgeState.Success(msg)
-          _feedbackMessage.value = msg
-        }
-        is LogUploadResult.Error -> {
-          _logUploadState.value = TestBadgeState.Error(result.message)
-          _feedbackMessage.value = result.message
-        }
-      }
+      showLogResult(DiagnosticLogUploader.uploadPendingLogs(cfg.logUploadUrl, cfg.logBearerToken))
     }
   }
 
-  /**
-   * 前台 / 启动静默增量上报一次（仅在开启自动同步、有待传日志且已联网时触发，无后台轮询）。
-   */
   fun triggerForegroundLogSync() {
     viewModelScope.launch {
       val cfg = configStore.getCurrentConfig()
-      val result = DiagnosticLogUploader.syncPendingIfAutoEnabled(getApplication(), cfg)
-      if (result is LogUploadResult.Success) {
-        _logUploadState.value =
-          TestBadgeState.Success("前台静默已上报 ${result.uploadedCount} 条（游标 #${result.lastSeq}）")
-      }
+      DiagnosticLogUploader.syncPendingIfAutoEnabled(getApplication(), cfg)?.let(::showLogResult)
+    }
+  }
+
+  private fun showLogResult(result: LogUploadResult) {
+    if (result is LogUploadResult.Error) {
+      _logUploadState.value = TestBadgeState.Error("日志同步失败，请检查网络、地址和密钥")
+      return
+    }
+    _logUploadState.value = TestBadgeState.Idle
+    val snapshot = DiagnosticLogger.snapshotFlow.value
+    _feedbackMessage.value = if (result is LogUploadResult.Success) {
+      val progress = if (snapshot.pendingCount == 0) "本地共 ${snapshot.totalCount} 条已全部同步"
+        else "还有 ${snapshot.pendingCount} 条待同步"
+      "本次新增同步 ${result.uploadedCount} 条，$progress"
+    } else {
+      "当前所有日志均已同步，无需重复上传"
     }
   }
 

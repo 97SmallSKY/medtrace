@@ -85,6 +85,21 @@ data class AppConfig(
     const val HEALTH_ARCHIVE_PLACEHOLDER = "{{个人健康档案}}"
     val DEFAULT_AI_PROMPT_TEMPLATE =
       """
+      你是 MedTrace 家庭医生助手。请根据健康档案回答我的问题，用日常用语，全文不超过 300 字。按以下四段作答：
+      ### 核心结论
+      先用一句话回答最关心的问题。
+      ### 原因说明
+      引用关键记录，说明判断依据和不确定之处，不凭空诊断。
+      ### 建议行动
+      给出一到两项具体行动和就医时机，不建议自行调药。
+      ### 紧急警示
+      简述需要立即就医的危险信号。若已出现危险信号，在开头先提醒急诊。注明建议仅供参考。
+
+      {{个人健康档案}}
+      """.trimIndent()
+
+    internal val LEGACY_AI_PROMPT_TEMPLATE =
+      """
       你是一位严谨、温和的家庭医生助手「私人医生 MedTrace AI」。请基于以下按时间从早到晚排列的个人健康档案，结合我的问题给出条理清晰、通俗且可执行的健康分析与随访建议（若出现胸痛、呼吸困难、意识改变等红旗警示症状请明确提醒立即线下就医，并注明建议仅供参考）：
 
       {{个人健康档案}}
@@ -216,7 +231,7 @@ class SecureConfigStore(private val context: Context) {
         latestReleaseNotes = prefs[Keys.LATEST_RELEASE_NOTES].orEmpty(),
         latestHtmlUrl = prefs[Keys.LATEST_HTML_URL].orEmpty(),
         aiPromptTemplate =
-          prefs[Keys.AI_PROMPT_TEMPLATE]?.takeIf { it.isNotBlank() }
+          prefs[Keys.AI_PROMPT_TEMPLATE]?.takeIf { it.isNotBlank() && it != AppConfig.LEGACY_AI_PROMPT_TEMPLATE }
             ?: AppConfig.DEFAULT_AI_PROMPT_TEMPLATE,
       )
     }
@@ -570,7 +585,7 @@ class SecureConfigStore(private val context: Context) {
 
   suspend fun updateAiPromptTemplate(template: String) {
     dataStore.edit { prefs ->
-      prefs[Keys.AI_PROMPT_TEMPLATE] = template.trim().ifBlank { AppConfig.DEFAULT_AI_PROMPT_TEMPLATE }
+      prefs[Keys.AI_PROMPT_TEMPLATE] = template.ifBlank { AppConfig.DEFAULT_AI_PROMPT_TEMPLATE }
     }
   }
 

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,12 +63,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.config.AppConfig
+import com.example.data.local.AppointmentType
 import com.example.data.local.CheckupEnums
+import com.example.data.local.CheckupRecordEntity
+import com.example.data.local.DateUtils
 import com.example.data.local.FormPresets
 import com.example.data.local.HospitalHistoryEntity
 import com.example.data.local.LinkedMedIds
 import com.example.data.local.MedicalDepartments
 import com.example.data.local.MedicationEntity
+import com.example.data.local.RegistrationSmsParser
 import com.example.data.local.VitalEnums
 import com.example.data.local.VitalType
 import com.example.ui.components.CompactDropdownField
@@ -417,53 +423,99 @@ fun DoctorOrderNoteDialog(
 fun AddCheckupDialog(
   hospitalHistory: List<HospitalHistoryEntity>,
   initialDate: String,
+  config: AppConfig,
   onDismiss: () -> Unit,
-  onSave: (title: String, hospital: String, location: String, date: String, time: String, leadMinutes: Int) -> Unit,
+  onSave: (CheckupRecordEntity) -> Unit,
 ) {
-  var title by remember { mutableStateOf("") }
-  var hospital by remember { mutableStateOf(hospitalHistory.firstOrNull()?.name ?: "") }
-  var location by remember { mutableStateOf("门诊楼 2 层检验科") }
-  var date by remember { mutableStateOf(initialDate) }
-  var time by remember { mutableStateOf("08:30") }
-  val normalizedTime = normalizeTimeText(time)
-  var leadMinutes by remember { mutableIntStateOf(60) }
-
+  var draft by remember {
+    val recent = hospitalHistory.firstOrNull()
+    mutableStateOf(CheckupRecordEntity(
+      title = "", hospital = recent?.name.orEmpty(), location = "",
+      hospitalAddress = recent?.address.orEmpty(), hospitalLat = recent?.latitude, hospitalLon = recent?.longitude,
+      scheduledDate = initialDate, scheduledTime = "08:30", scheduledAt = 0L, reminderLeadMinutes = 60,
+    ))
+  }
+  val context = LocalContext.current
+  var sms by remember { mutableStateOf("") }
+  var notice by remember { mutableStateOf("") }
+  val time = normalizeTimeText(draft.scheduledTime)
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = MedSurface,
-    title = { Text("新建检查 / 体检计划") },
+    title = { Text("新建就医 / 检查计划") },
     text = {
-      Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        EditableDropdownField("检查项目", title, CheckupEnums.PRESET_ITEMS.asOptions(), { title = it })
-        HospitalAutocompleteField(
-          value = hospital,
-          onValueChange = { hospital = it },
-          hospitals = hospitalHistory,
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+          value = sms, onValueChange = { sms = it; notice = "" },
+          label = { Text("粘贴挂号短信（仅在本机解析）") },
+          modifier = Modifier.fillMaxWidth(), maxLines = 3,
         )
-        EditableDropdownField("科室 / 地点", location, FormPresets.locations.asOptions(), { location = it })
-        RecordDateTimeRow("预约日期", date, { date = it }, time, { time = it })
-        CompactDropdownField("提前提醒", CheckupEnums.leadLabel(leadMinutes), CheckupEnums.LEAD_TIME_OPTIONS.map { it.first },
-          { i, _ -> leadMinutes = CheckupEnums.LEAD_TIME_OPTIONS[i].second })
+        TextButton(onClick = {
+          val message = sms.ifBlank {
+            context.getSystemService(ClipboardManager::class.java)?.primaryClip
+              ?.getItemAt(0)?.text?.toString().orEmpty()
+          }
+          val parsed = RegistrationSmsParser.parse(message)
+          if (parsed == null) {
+            notice = "未识别到完整预约信息，请手动填写"
+          } else {
+            val recent = hospitalHistory.find { it.name == parsed.hospital }
+            draft = draft.copy(
+              appointmentType = parsed.appointmentType, title = parsed.title, hospital = parsed.hospital,
+              hospitalAddress = recent?.address.orEmpty(), hospitalLat = recent?.latitude, hospitalLon = recent?.longitude,
+              location = parsed.department, scheduledDate = parsed.date, scheduledTime = parsed.time,
+              resultSummary = parsed.note,
+            )
+            sms = ""
+            notice = "已填入，请核对医院、科室和时间"
+          }
+        }) { Text(if (sms.isBlank()) "粘贴并填入" else "一键填入") }
+        if (notice.isNotEmpty()) Text(notice, style = MaterialTheme.typography.bodySmall)
+        AppointmentFields(draft, hospitalHistory, config) { draft = it }
       }
     },
-    dismissButton = {
-      TextButton(onClick = onDismiss) { Text("取消", color = MedTextSecondary) }
-    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = MedTextSecondary) } },
     confirmButton = {
       Button(
-        enabled = title.isNotBlank() && normalizedTime != null,
-        onClick = {
-          onSave(title.trim(), hospital.trim(), location.trim(), date, normalizedTime!!, leadMinutes)
-        },
+        enabled = draft.title.isNotBlank() && time != null,
+        onClick = { onSave(draft.copy(scheduledTime = time!!, scheduledAt = DateUtils.epochForIsoAndTime(draft.scheduledDate, time))) },
         colors = ButtonDefaults.buttonColors(containerColor = MedRed),
-      ) {
-        Text("创建")
-      }
+      ) { Text("创建") }
     },
   )
+}
+
+@Composable
+internal fun AppointmentFields(
+  draft: CheckupRecordEntity,
+  hospitalHistory: List<HospitalHistoryEntity>,
+  config: AppConfig,
+  update: (CheckupRecordEntity) -> Unit,
+) {
+  val type = draft.appointmentType
+  CompactDropdownField("就医类型", AppointmentType.labels[type].orEmpty(), AppointmentType.labels.values.toList(),
+    { index, _ -> update(draft.copy(appointmentType = AppointmentType.labels.keys.elementAt(index))) })
+  EditableDropdownField("预约项目", draft.title, CheckupEnums.presetItemsFor(type).asOptions(),
+    { update(draft.copy(title = it)) })
+  HospitalAutocompleteField(
+    value = draft.hospital, hospitals = hospitalHistory, config = config, selectedAddress = draft.hospitalAddress,
+    onValueChange = { update(draft.copy(hospital = it, hospitalAddress = "", hospitalLat = null, hospitalLon = null)) },
+    onPickPlace = { name, address, lat, lon ->
+      update(draft.copy(hospital = name, hospitalAddress = address, hospitalLat = lat, hospitalLon = lon))
+    },
+  )
+  EditableDropdownField("科室 / 地点", draft.location, CheckupEnums.locationsFor(type).asOptions(),
+    { update(draft.copy(location = it)) })
+  RecordDateTimeRow("预约日期", draft.scheduledDate, { update(draft.copy(scheduledDate = it)) },
+    draft.scheduledTime, { update(draft.copy(scheduledTime = it)) })
+  val options = CheckupEnums.LEAD_TIME_OPTIONS + ("不提醒" to -1)
+  CompactDropdownField("提前提醒", if (draft.reminderEnabled) CheckupEnums.leadLabel(draft.reminderLeadMinutes) else "不提醒",
+    options.map { it.first }, { i, _ ->
+      val minutes = options[i].second
+      update(draft.copy(reminderEnabled = minutes >= 0, reminderLeadMinutes = minutes.coerceAtLeast(0)))
+    })
+  OutlinedTextField(value = draft.resultSummary, onValueChange = { update(draft.copy(resultSummary = it)) },
+    label = { Text("备注 / 结果摘要（选填）") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
 }
 
 @Composable

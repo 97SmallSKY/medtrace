@@ -1,11 +1,16 @@
 package com.example.ui
 
+import android.app.AlarmManager
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MedTraceApp
 import com.example.data.config.AppConfig
 import com.example.data.local.AiAdviceEntity
+import com.example.data.local.AppointmentType
 import com.example.data.local.CheckupRecordEntity
 import com.example.data.local.CheckupStatus
 import com.example.data.local.DateUtils
@@ -26,6 +31,7 @@ import com.example.data.local.SeedDataManager
 import com.example.data.local.VitalRecordEntity
 import com.example.data.local.VitalType
 import com.example.data.remote.AudioTranscriptionClient
+import com.example.reminder.AlarmReceiver
 import com.example.reminder.ReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +41,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+// 删除后，ReminderScheduler 的活动计划查询不再包含旧任务，须按原请求编号取消已登记的闹钟。
+internal fun cancelRemovedTaskAlarm(context: Context, id: Long, isCheckup: Boolean) {
+  val base = if (isCheckup) 30_000 else 10_000
+  val alarm = PendingIntent.getBroadcast(
+    context, base + (id.toInt() and 0x3FFF), Intent(context, AlarmReceiver::class.java),
+    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+  )
+  if (alarm != null) {
+    context.getSystemService(AlarmManager::class.java)?.cancel(alarm)
+    alarm.cancel()
+  }
+  if (!isCheckup) ReminderScheduler.cancelOverdueAndSnoozeAlarm(context, id)
+}
 
 enum class CalendarDayStatus {
   NONE,
@@ -189,7 +209,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       val medMap = core.allMeds.associateBy { it.id }
 
       // Compute calendar status dot for every logged date (used by expanded month calendar + 7-day strip)
-      val logsByDate = core.allLogs.groupBy { it.scheduledDate }
+      val logsByDate = core.allLogs.filterNot {
+        it.status == MedStatus.PENDING && it.scheduledDate >= todayIso && medMap[it.medicationId]?.isDeleted == true
+      }.groupBy { it.scheduledDate }
       val dayStatusByIso =
         logsByDate.mapValues { (dateIso, dayLogs) ->
           val isPast = dateIso < todayIso
@@ -404,7 +426,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   fun toggleCheckup(checkup: CheckupRecordEntity) {
     val next =
       if (checkup.status == CheckupStatus.DONE) CheckupStatus.UPCOMING else CheckupStatus.DONE
-    viewModelScope.launch { repository.setCheckupStatus(checkup.id, next) }
+    viewModelScope.launch {
+      repository.setCheckupStatus(checkup.id, next)
+      ReminderScheduler.scheduleAllActiveReminders(app, database)
+    }
   }
 
   fun confirmGroupAll(group: TodayTimeGroup, syncStock: Boolean = true) {
@@ -444,8 +469,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun softDeleteMedication(med: MedicationEntity) {
     viewModelScope.launch {
+      val schedules = database.scheduleDao().getSchedulesByMedication(med.id)
       repository.softDeleteMedication(med.id)
-      ReminderScheduler.scheduleAllActiveReminders(app, database)
+      schedules.forEach { cancelRemovedTaskAlarm(app, it.id, isCheckup = false) }
       _snackbarMessage.value = "已停用 ${med.name}（历史服药记录已保留）"
     }
   }
@@ -539,25 +565,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun addCheckup(
-    title: String,
-    hospital: String,
-    location: String,
-    date: String,
-    time: String,
-    reminderLeadMinutes: Int = 0,
-  ) {
+  fun deleteOneTimeLog(logId: Long) {
+    viewModelScope.launch {
+      repository.deleteMedicationLog(logId)
+      _snackbarMessage.value = "已删除临时服药记录"
+    }
+  }
+
+  fun addCheckup(plan: CheckupRecordEntity) {
     viewModelScope.launch {
       repository.addCheckup(
-        title = title,
-        hospital = hospital,
-        location = location,
-        scheduledDate = date,
-        scheduledTime = time,
-        reminderLeadMinutes = reminderLeadMinutes,
+        title = plan.title.trim(), hospital = plan.hospital, location = plan.location,
+        scheduledDate = plan.scheduledDate, scheduledTime = plan.scheduledTime,
+        reminderEnabled = plan.reminderEnabled, reminderLeadMinutes = plan.reminderLeadMinutes,
+        appointmentType = plan.appointmentType, hospitalAddress = plan.hospitalAddress,
+        hospitalLat = plan.hospitalLat, hospitalLon = plan.hospitalLon, resultSummary = plan.resultSummary.trim(),
       )
       ReminderScheduler.scheduleAllActiveReminders(app, database)
-      _snackbarMessage.value = "已创建检查计划「$title」"
+      _snackbarMessage.value = "已创建${AppointmentType.shortLabel(plan.appointmentType)}计划「${plan.title}」"
     }
   }
 
@@ -565,15 +590,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.updateCheckup(checkup)
       ReminderScheduler.scheduleAllActiveReminders(app, database)
-      _snackbarMessage.value = "已更新检查记录「${checkup.title}」"
+      _snackbarMessage.value = "已更新就医计划「${checkup.title}」"
     }
   }
 
   fun deleteCheckup(id: Long) {
     viewModelScope.launch {
       repository.deleteCheckup(id)
-      ReminderScheduler.scheduleAllActiveReminders(app, database)
-      _snackbarMessage.value = "已删除该检查记录"
+      cancelRemovedTaskAlarm(app, id, isCheckup = true)
+      _snackbarMessage.value = "已删除就医计划"
     }
   }
 

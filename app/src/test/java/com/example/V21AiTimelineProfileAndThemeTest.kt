@@ -241,10 +241,10 @@ class V21AiTimelineProfileAndThemeTest {
     compose.onNode(hasAnyAncestor(isDialog()) and hasText("最新医嘱", substring = true)).assertExists()
   }
 
-  @Test fun remindersComeFirstAndServerSettingsRequireAdvanced() {
+  @Test fun remindersShowOnHomeAndServerSettingsRequireAdvanced() {
     val model = SettingsViewModel(app)
     compose.setContent { ProfileSettingsScreen(SettingsUiState(), model, {}) }
-    compose.onNodeWithText("提醒状态与响铃测试").assertIsDisplayed()
+    compose.onNodeWithText("提醒状态").assertIsDisplayed()
     compose.onNodeWithTag("settings_ai_url_row").assertDoesNotExist()
     compose.onNodeWithTag("settings_json_config_card").assertDoesNotExist()
     val list = compose.onNode(hasScrollToIndexAction())
@@ -274,7 +274,6 @@ class V21AiTimelineProfileAndThemeTest {
     val archive = compose.onNodeWithTag("ai_view_archive_detail_card")
     assertTrue(question.fetchSemanticsNode().boundsInRoot.top < archive.fetchSemanticsNode().boundsInRoot.top)
     compose.onNodeWithTag("ai_prompt_template_input").assertDoesNotExist()
-    compose.onNodeWithTag("ai_question_templates_button").performClick()
     compose.onNodeWithText("复诊前准备").performClick()
     question.assertTextContains("我即将去【科室】复诊", substring = true)
     compose.onNodeWithText("预览将复制的全文").performClick()
@@ -356,14 +355,17 @@ class V21AiTimelineProfileAndThemeTest {
     }
     compose.onNodeWithTag("ai_prompt_template_input").assertDoesNotExist()
     listOf("image", "audio", "video").forEach {
+      if (it != "audio") compose.onNodeWithTag("ai_attach_menu_button").performClick()
       compose.onNodeWithTag("ai_attach_$it").performClick()
     }
     compose.runOnIdle {
       assertEquals(List(3) { "当前模型未开启该能力，请前往「我的 -> 高级 -> AI 接口配置」勾选" }, hints)
     }
     compose.onNodeWithTag("ai_send_button").assertIsNotEnabled()
-    compose.onNodeWithTag("ai_question_templates_button").performClick()
-    compose.onNodeWithText("用药反应咨询").assertExists()
+    val bar = compose.onNodeWithTag("ai_quick_template_bar")
+    bar.performScrollToNode(hasText("用药反应咨询"))
+    compose.onNodeWithText("用药反应咨询").assertIsDisplayed()
+    bar.performScrollToNode(hasText("自定义复查"))
     compose.onNodeWithText("自定义复查").performClick()
     compose.onNodeWithTag("ai_chat_input").assertTextContains("复查【时间】").performTextReplacement("复查明天")
     compose.onNodeWithTag("ai_send_button").assertIsEnabled()
@@ -420,17 +422,19 @@ class V21AiTimelineProfileAndThemeTest {
     }
     val input = compose.onNodeWithTag("web_ai_question_input")
     input.performTextInput("血压记录")
+    compose.onNodeWithTag("ai_quick_template_bar").performScrollToNode(hasTestTag("ai_question_templates_button"))
     compose.onNodeWithTag("ai_question_templates_button").performClick()
     compose.onNodeWithText("+ 新建模板").performClick()
     compose.onNodeWithText("模板标题").performTextInput("问医生")
     compose.onNodeWithText("提问内容").performTextInput("需要复查吗？")
     compose.onNodeWithText("保存模板").performClick()
-    compose.waitUntil(5000) { compose.onAllNodesWithText("问医生").fetchSemanticsNodes().isNotEmpty() }
-    compose.onNodeWithText("问医生").performScrollTo().performClick()
+    compose.waitUntil(5000) { compose.onAllNodes(hasAnyAncestor(isDialog()) and hasText("问医生")).fetchSemanticsNodes().isNotEmpty() }
+    compose.onNode(hasAnyAncestor(isDialog()) and hasText("问医生")).performScrollTo().performClick()
     input.assertTextContains("血压记录\n需要复查吗？")
+    compose.onNodeWithTag("ai_quick_template_bar").performScrollToNode(hasTestTag("ai_question_templates_button"))
     compose.onNodeWithTag("ai_question_templates_button").performClick()
     compose.onNodeWithContentDescription("删除模板问医生").performScrollTo().performClick()
-    compose.waitUntil(5000) { compose.onAllNodesWithText("问医生").fetchSemanticsNodes().isEmpty() }
+    compose.waitUntil(5000) { compose.onAllNodes(hasAnyAncestor(isDialog()) and hasText("问医生")).fetchSemanticsNodes().isEmpty() }
     assertTrue(runBlocking { store.getCurrentConfig().customQuestionTemplates.isEmpty() })
     settings.viewModelScope.cancel()
     model.viewModelScope.cancel()

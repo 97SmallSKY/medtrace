@@ -63,6 +63,7 @@ import com.example.ui.TestBadgeState
 import com.example.ui.UpdateUiState
 import com.example.ui.components.CompactDropdownField
 import com.example.ui.components.EditableDropdownField
+import com.example.ui.components.MarkdownText
 import com.example.ui.components.asOptions
 import com.example.ui.theme.MedBlue
 import com.example.ui.theme.MedBlueSoft
@@ -588,11 +589,10 @@ fun ReleaseUpdateDialog(
               shape = RoundedCornerShape(12.dp),
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Text(
+              MarkdownText(
                 text = updateState.notes.ifBlank { "包含体验优化与问题修复。" },
-                style = MaterialTheme.typography.bodySmall,
-                color = MedTextPrimary,
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)
+                  .testTag("release_notes_scroll").verticalScroll(rememberScrollState()).padding(12.dp),
               )
             }
             if (!canInstallPackages) {
